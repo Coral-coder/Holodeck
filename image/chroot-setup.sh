@@ -4,7 +4,7 @@ set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 SRC=/tmp/holodeck-src
 BUILD_DEPS="build-essential pkg-config libsdl2-dev libsdl2-ttf-dev libcjson-dev libqrencode-dev libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev libgles-dev libegl-dev"
-RUNTIME="libgl1-mesa-dri libegl-mesa0 libgbm1 libgles2 libegl1 fonts-dejavu-core python3 sudo avahi-daemon network-manager alsa-utils"
+RUNTIME="libgl1-mesa-dri libegl-mesa0 libgbm1 libgles2 libegl1 fonts-dejavu-core python3 sudo avahi-daemon network-manager alsa-utils rfkill iproute2"
 
 apt-get update
 apt-get install -y --no-install-recommends $RUNTIME $BUILD_DEPS
@@ -50,7 +50,7 @@ systemctl mask userconfig.service || true
 
 # quiet boot straight into the show, 1080p output by default
 CMD=/boot/firmware/cmdline.txt
-sed -i 's/ console=tty1//; s/$/ console=tty3 quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 video=HDMI-A-1:1920x1080@60 video=HDMI-A-2:1920x1080@60/' $CMD
+sed -i 's/ console=tty1//; s/$/ console=tty3 quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 video=HDMI-A-1:1920x1080@60 video=HDMI-A-2:1920x1080@60 cfg80211.ieee80211_regdom=US/' $CMD
 grep -q '^disable_splash' /boot/firmware/config.txt || echo 'disable_splash=1' >> /boot/firmware/config.txt
 echo holodeck > /etc/hostname
 sed -i 's/\braspberrypi\b/holodeck/g' /etc/hosts

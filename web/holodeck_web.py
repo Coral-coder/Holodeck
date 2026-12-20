@@ -72,6 +72,9 @@ def hotspot_active():
 
 def start_hotspot():
     pw = "holiday-" + secrets.token_hex(3)
+    subprocess.run(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "wifi"], capture_output=True, timeout=10)
+    nmcli("radio", "wifi", "on")
+    time.sleep(2)
     code, out, err = nmcli("dev", "wifi", "hotspot", "ifname", "wlan0", "con-name", HOTSPOT_CON, "ssid", "Holodeck-Setup", "password", pw)
     if code == 0:
         with open(HOTSPOT_FILE + ".tmp", "w") as f:

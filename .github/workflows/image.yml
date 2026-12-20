@@ -34,7 +34,9 @@ jobs:
           sudo systemctl restart systemd-binfmt || true
           ls /proc/sys/fs/binfmt_misc/ | grep -i aarch64
       - name: Build image
-        run: sudo WORK=$PWD/work OUT=$PWD/out bash image/build-image.sh
+        run: |
+          V="${{ inputs.release }}"; [ -z "$V" ] && [ "${GITHUB_REF_TYPE}" = tag ] && V="${GITHUB_REF_NAME}"; [ -z "$V" ] && V="dev-${GITHUB_SHA::7}"
+          sudo WORK=$PWD/work OUT=$PWD/out HOLODECK_VERSION="$V" bash image/build-image.sh
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -47,5 +49,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ inputs.release }}"; [ -z "$TAG" ] && TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --title "Holodeck $TAG" --notes "Flash holodeck.img.xz with Raspberry Pi Imager (Use custom)." --target "$GITHUB_SHA" || \
-          gh release upload "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --clobber
+          gh release create "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 out/holodeck-update.tar.gz out/holodeck-update.tar.gz.sha256 --title "Holodeck $TAG" --notes "For Raspberry Pi 4 and Pi 5. Flash holodeck.img.xz with Raspberry Pi Imager. Holodecks already running pick this up on their own. Not yet tested on hardware." --target "$GITHUB_SHA" || \
+          gh release upload "$TAG" out/* --clobber

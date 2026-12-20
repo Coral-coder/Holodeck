@@ -15,6 +15,9 @@ VIDEOS = os.path.join(DATA, "media", "videos")
 PHOTOS = os.path.join(DATA, "media", "photos")
 TOKEN_FILE = os.path.join(DATA, "token")
 CTL = ("127.0.0.1", 47100)
+REPO = os.environ.get("HOLODECK_REPO", "Coral-coder/holodeck")
+UPDATE_DIR = os.path.join(DATA, "update")
+UPDATE_STATE = {"checked": 0, "latest": None, "state": "idle", "error": None}
 MAX_VIDEO = 1024 * 1024 * 1024
 MAX_PHOTO = 12 * 1024 * 1024
 MAX_PHOTOS = 16
@@ -39,6 +42,7 @@ DEFAULTS = {
     "newyear": {"countdown": True},
     "video": {"volume": 0.8},
     "fps": 60,
+    "auto_update": True,
 }
 
 lock = threading.Lock()
@@ -74,7 +78,11 @@ def start_hotspot():
     pw = "holiday-" + secrets.token_hex(3)
     subprocess.run(["sudo", "-n", "/usr/sbin/rfkill", "unblock", "wifi"], capture_output=True, timeout=10)
     nmcli("radio", "wifi", "on")
-    time.sleep(2)
+    time.sleep(4)
+    try:
+        wifi_scan()
+    except Exception:
+        pass
     code, out, err = nmcli("dev", "wifi", "hotspot", "ifname", "wlan0", "con-name", HOTSPOT_CON, "ssid", "Holodeck-Setup", "password", pw)
     if code == 0:
         with open(HOTSPOT_FILE + ".tmp", "w") as f:
@@ -114,6 +122,84 @@ def net_watch():
         time.sleep(10)
 
 
+def installed_version():
+    try:
+        with open(os.path.join(SHARE, "VERSION")) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return "dev"
+
+
+def http_get(url, dest=None, limit=200 * 1024 * 1024):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "holodeck-updater", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if dest is None:
+            return r.read(2 * 1024 * 1024)
+        got = 0
+        with open(dest, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if got > limit:
+                    raise IOError("update too large")
+                f.write(chunk)
+        return got
+
+
+def check_update(install=True):
+    """Pull the newest release of the Holodeck repo and install it if it is newer."""
+    import hashlib
+    UPDATE_STATE.update(checked=time.time(), error=None, state="checking")
+    try:
+        rel = json.loads(http_get("https://api.github.com/repos/%s/releases/latest" % REPO))
+        tag = rel.get("tag_name", "")
+        UPDATE_STATE["latest"] = tag
+        cur = installed_version()
+        if not tag or tag == cur:
+            UPDATE_STATE["state"] = "current"
+            return
+        assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+        if "holodeck-update.tar.gz" not in assets or "holodeck-update.tar.gz.sha256" not in assets:
+            UPDATE_STATE["state"] = "current"
+            return
+        if not install:
+            UPDATE_STATE["state"] = "available"
+            return
+        UPDATE_STATE["state"] = "downloading"
+        os.makedirs(UPDATE_DIR, exist_ok=True)
+        tarp = os.path.join(UPDATE_DIR, "holodeck-update.tar.gz")
+        http_get(assets["holodeck-update.tar.gz"], tarp)
+        want = http_get(assets["holodeck-update.tar.gz.sha256"]).decode().split()[0].strip().lower()
+        h = hashlib.sha256()
+        with open(tarp, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != want:
+            raise IOError("checksum mismatch")
+        UPDATE_STATE["state"] = "installing"
+        r = subprocess.run(["sudo", "-n", "/usr/lib/holodeck/apply-update", tarp, tag], capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            raise IOError((r.stderr or r.stdout).strip()[-200:] or "install failed")
+        UPDATE_STATE["state"] = "installed"
+    except Exception as e:
+        if "404" in str(e):
+            UPDATE_STATE.update(state="current", error=None)
+            return
+        UPDATE_STATE.update(state="error", error=str(e)[:200])
+
+
+def update_loop():
+    time.sleep(180)
+    while True:
+        cfg = load_config()
+        if cfg.get("auto_update", True):
+            check_update(install=True)
+        time.sleep(6 * 3600)
+
+
 def wifi_scan():
     nmcli("dev", "wifi", "rescan", timeout=15)
     code, out, _ = nmcli("-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list", timeout=20)
@@ -128,7 +214,20 @@ def wifi_scan():
         sig = int(parts[1] or 0)
         if ssid not in nets or nets[ssid]["signal"] < sig:
             nets[ssid] = {"ssid": ssid, "signal": sig, "secure": parts[2] not in ("", "--")}
-    return sorted(nets.values(), key=lambda n: -n["signal"])
+    found = sorted(nets.values(), key=lambda n: -n["signal"])
+    cache = os.path.join(RUN, "wifi_scan.json")
+    if found:
+        try:
+            with open(cache, "w") as f:
+                json.dump(found, f)
+        except OSError:
+            pass
+        return found
+    try:
+        with open(cache) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
 
 
 def wifi_join(ssid, password):
@@ -337,7 +436,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(HTTPStatus.UNAUTHORIZED, {"error": "not paired"})
         if u.path == "/api/state":
             return self.send(200, {"config": load_config(), "status": status(), "videos": list_media("video"),
-                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "max_photos": MAX_PHOTOS})
+                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "max_photos": MAX_PHOTOS,
+                                   "hotspot": hotspot_active(), "version": installed_version(), "update": UPDATE_STATE})
         m = re.match(r"^/media/photos/([^/]+)$", u.path)
         if m:
             name = safe_name(urllib.parse.unquote(m.group(1)))
@@ -384,6 +484,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             ok, msg = wifi_join(ssid, pw)
             return self.send(200 if ok else 400, {"ok": ok, "error": None if ok else "Could not join: " + msg[:160]})
+        if u.path == "/api/update":
+            if UPDATE_STATE["state"] in ("checking", "downloading", "installing"):
+                return self.send(200, {"update": UPDATE_STATE})
+            threading.Thread(target=check_update, daemon=True).start()
+            return self.send(200, {"ok": True})
         if u.path == "/api/system":
             action = body.get("action")
             cmds = {"restart": ["sudo", "-n", "/usr/bin/systemctl", "restart", "holodeck.service"],
@@ -488,6 +593,7 @@ def main():
     if not os.path.exists(CONFIG):
         save_config(DEFAULTS)
     threading.Thread(target=net_watch, daemon=True).start()
+    threading.Thread(target=update_loop, daemon=True).start()
     srv = Server(("", PORT), Handler)
     print("holodeck web on port %d" % PORT, flush=True)
     srv.serve_forever()

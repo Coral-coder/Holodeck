@@ -28,7 +28,10 @@ rm -rf root/tmp/holodeck-src && mkdir -p root/tmp/holodeck-src
 cp -a "$REPO/renderer" "$REPO/assets" "$REPO/web" "$REPO/system" root/tmp/holodeck-src/
 rm -f root/tmp/holodeck-src/renderer/holodeck
 cp "$REPO/image/chroot-setup.sh" root/tmp/chroot-setup.sh
-chroot root /bin/bash /tmp/chroot-setup.sh
+chroot root /usr/bin/env HOLODECK_VERSION="${HOLODECK_VERSION:-dev}" /bin/bash /tmp/chroot-setup.sh
+# the same files as an update bundle for Holodecks already in use
+tar -C root -czf "$OUT/holodeck-update.tar.gz" usr/bin/holodeck usr/share/holodeck usr/lib/holodeck etc/systemd/system/holodeck.service etc/systemd/system/holodeck-web.service
+(cd "$OUT" && sha256sum holodeck-update.tar.gz > holodeck-update.tar.gz.sha256)
 rm -rf root/tmp/holodeck-src root/tmp/chroot-setup.sh root/etc/resolv.conf.holodeck
 rm -f root/etc/resolv.conf
 if [ -e root/etc/resolv.conf.orig ] || [ -L root/etc/resolv.conf.orig ]; then mv root/etc/resolv.conf.orig root/etc/resolv.conf; fi

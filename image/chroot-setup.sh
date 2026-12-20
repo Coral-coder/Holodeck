@@ -9,7 +9,7 @@ RUNTIME="libgl1-mesa-dri libegl-mesa0 libgbm1 libgles2 libegl1 fonts-dejavu-core
 apt-get update
 apt-get install -y --no-install-recommends $RUNTIME $BUILD_DEPS
 
-make -C $SRC/renderer CFLAGS="-O2 -mcpu=cortex-a72" HOLODECK_DATA=/var/lib/holodeck
+make -C $SRC/renderer CFLAGS="-O2 -mcpu=cortex-a72 -DHOLODECK_VERSION=\\\"${HOLODECK_VERSION:-dev}\\\""
 install -D -m 755 $SRC/renderer/holodeck /usr/bin/holodeck
 
 # keep every library the binary links against, then drop the compilers
@@ -32,6 +32,8 @@ install -m 644 $SRC/assets/fonts/* /usr/share/holodeck/fonts/
 install -m 644 $SRC/assets/sprites/* /usr/share/holodeck/sprites/
 install -m 644 $SRC/web/index.html $SRC/web/pair.html $SRC/web/icon.svg /usr/share/holodeck/web/
 install -m 755 $SRC/web/holodeck_web.py /usr/lib/holodeck/holodeck_web.py
+install -m 755 $SRC/system/apply-update /usr/lib/holodeck/apply-update
+echo "${HOLODECK_VERSION:-dev}" > /usr/share/holodeck/VERSION
 install -m 644 $SRC/system/holodeck.service $SRC/system/holodeck-web.service /etc/systemd/system/
 install -m 644 $SRC/system/holodeck.tmpfiles /usr/lib/tmpfiles.d/holodeck.conf
 install -m 440 $SRC/system/sudoers-holodeck /etc/sudoers.d/holodeck

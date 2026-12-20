@@ -47,6 +47,8 @@ nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
 <header><h1>Holodeck</h1><span class="sub" id="live">connecting</span><span class="dot" id="dot"></span></header>
 <main>
 <section id="t-show" class="act">
+ <div class="card" id="wifiCard" hidden><h2>Connect Holodeck to your Wi-Fi</h2><div id="wifiList2" class="sub"></div>
+  <div class="btns" style="margin-top:10px"><button class="pri" onclick="wifiScan('#wifiList2')">Find networks</button><button onclick="wifiOther()">Other network</button></div></div>
  <div class="card"><h2>Now playing</h2><div class="now" id="nowName">…</div><div class="sub" id="nowSub"></div>
   <div class="btns" style="margin-top:12px"><button class="big" onclick="cmd('prev')">◀ Back</button><button class="big pri" onclick="cmd('next')">Next ▶</button></div>
   <div class="btns" style="margin-top:8px"><button class="big gold" onclick="cmd('santa');toast('Here comes Santa')">🦌 Santa now</button><button class="big" id="qrBtn" onclick="toggleQR()">Show QR</button></div></div>
@@ -114,7 +116,10 @@ nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
   <div class="row"><label>Position</label><select data-k="greeting.position"><option value="bottom">Bottom</option><option value="top">Top</option></select></div>
   <div class="row"><label>New Year countdown</label><label class="sw"><input type="checkbox" data-k="newyear.countdown"><span></span></label></div></div>
  <div class="card"><h2>Wi-Fi</h2><div id="wifiList" class="sub"></div>
-  <div class="btns" style="margin-top:10px"><button onclick="wifiScan()">Find networks</button></div></div>
+  <div class="btns" style="margin-top:10px"><button onclick="wifiScan('#wifiList')">Find networks</button><button onclick="wifiOther()">Other network</button></div></div>
+ <div class="card"><h2>Updates</h2><div class="sub" id="updInfo"></div>
+  <div class="row"><label>Update automatically</label><label class="sw"><input type="checkbox" data-k="auto_update"><span></span></label></div>
+  <div class="btns"><button onclick="api('/api/update',{method:'POST',body:'{}'}).then(()=>toast('Checking for updates'))">Check now</button></div></div>
  <div class="card"><h2>System</h2><div class="sub" id="sysInfo"></div>
   <div class="btns" style="margin-top:10px"><button onclick="sys('restart')">Restart show</button><button onclick="sys('reboot')">Reboot</button><button onclick="sys('poweroff')">Shut down</button></div></div>
 </section>
@@ -148,7 +153,9 @@ function renderShow(){const st=S.status;$('#dot').classList.toggle('on',!!st.liv
   $('#nowSub').textContent=st.live?`${st.out?st.out[0]+'×'+st.out[1]:''} · ${Math.round(st.fps||0)} fps · ${st.photos||0} photo ornaments`:'';
   $('#qrBtn').textContent=st.setup?'Hide QR':'Show QR';
   const lc=$('#lightChips');lc.innerHTML='';for(const l of S.lights){const b=document.createElement('button');b.className='chip'+(S.config.tree.lights==l?' on':'');b.textContent=LIGHT_NAMES[l]||l;b.onclick=()=>{S.config.tree.lights=l;save();renderShow()};lc.append(b)}
-  $('#sysInfo').textContent=st.live?`Holodeck ${st.version} · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:''}
+  $('#sysInfo').textContent=`Holodeck ${S.version||''}`+(st.live?` · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:'');
+  $('#wifiCard').hidden=!S.hotspot;
+  const u=S.update||{};$('#updInfo').textContent={current:'Up to date',available:'Update ready: '+u.latest,downloading:'Downloading '+(u.latest||''),installing:'Installing '+(u.latest||''),installed:'Updated to '+(u.latest||''),checking:'Checking…',error:'Last check failed: '+(u.error||'')}[u.state]||'Checks for updates every 6 hours'}
 function toggleQR(){cmd(S.status.setup?'setup off':'setup on');S.status.setup=!S.status.setup;renderShow()}
 function label(it){if(it.type=='video')return '🎬 '+it.file;const s=S.scenes.find(x=>x[0]==it.scene);return (it.scene=='tree'?'🎄 ':it.scene=='fireworks'?'🎆 ':'❄️ ')+(s?s[1]:it.scene)}
 function fmtSize(n){return n>1e9?(n/1e9).toFixed(1)+' GB':n>1e6?(n/1e6).toFixed(0)+' MB':(n/1e3).toFixed(0)+' KB'}
@@ -219,15 +226,16 @@ function showTab(t){if(tab=='keystone'&&t!='keystone'){cmd('grid off');if(K.dirt
   if(t=='keystone'){cmd('grid on');ksInit()}}
 $('#nav').innerHTML=TABS.map(([id,nm,d])=>`<button data-t="${id}" class="${id==tab?'act':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>${nm}</button>`).join('');
 $$('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.t));
-async function wifiScan(){const b=$('#wifiList');b.textContent='Looking…';try{const j=await api('/api/wifi/scan',{method:'POST',body:'{}'});b.innerHTML='';
+function wifiOther(){const ss=prompt('Network name');if(!ss)return;const pw=prompt('Password (leave blank if none)')||'';wifiJoin(ss,pw)}
+async function wifiJoin(ss,pw){try{const r=await api('/api/wifi/join',{method:'POST',body:JSON.stringify({ssid:ss,password:pw})});toast(r.pending?'Switching over. Scan the new code on the wall.':'Joined '+ss)}catch(e){toast(e.message)}}
+async function wifiScan(sel){const b=$(sel);b.textContent='Looking…';try{const j=await api('/api/wifi/scan',{method:'POST',body:'{}'});b.innerHTML='';
   if(!j.networks.length)b.textContent='No networks found.';for(const n of j.networks){const d=document.createElement('div');d.className='item';d.innerHTML='<div class="nm"><b></b><div class="sub"></div></div><button class="sm">Join</button>';
   d.querySelector('b').textContent=n.ssid;d.querySelector('.sub').textContent=n.signal+'%'+(n.secure?' · secured':'');
-  d.querySelector('button').onclick=async()=>{const pw=n.secure?prompt('Password for '+n.ssid):'';if(n.secure&&!pw)return;try{const r=await api('/api/wifi/join',{method:'POST',body:JSON.stringify({ssid:n.ssid,password:pw})});
-    toast(r.pending?'Switching over. Scan the new code on the wall.':'Joined '+n.ssid)}catch(e){toast(e.message)}};b.append(d)}}catch(e){b.textContent=e.message}}
+  d.querySelector('button').onclick=()=>{const pw=n.secure?prompt('Password for '+n.ssid):'';if(n.secure&&!pw)return;wifiJoin(n.ssid,pw)};b.append(d)}}catch(e){b.textContent=e.message}}
 async function sys(a){const msg={restart:'Restart the show?',reboot:'Reboot the Holodeck?',poweroff:'Shut down the Holodeck? You\u2019ll need to unplug and replug it to start again.'}[a];if(!confirm(msg))return;await api('/api/system',{method:'POST',body:JSON.stringify({action:a})});toast('OK')}
 
 async function refresh(){try{const j=await api('/api/state');const first=!S.config;S={...S,...j};if(first||!saveT){bindInputs()}renderShow();renderList();renderPhotos();renderVideos();if(first&&tab=='keystone')ksInit()}catch(e){}}
-async function poll(){try{const j=await api('/api/state');S.status=j.status;S.videos=j.videos;S.photos=j.photos;renderShow();if(tab=='list')renderListCur()}catch(e){}}
+async function poll(){try{const j=await api('/api/state');S.status=j.status;S.videos=j.videos;S.photos=j.photos;S.hotspot=j.hotspot;S.update=j.update;S.version=j.version;renderShow();if(tab=='list')renderListCur()}catch(e){}}
 function renderListCur(){$$('#plist .item').forEach((d,i)=>d.classList.toggle('cur',S.status.item==i))}
 window.addEventListener('pagehide',()=>{if(tab=='keystone')navigator.sendBeacon&&0});
 refresh();setInterval(poll,3000);

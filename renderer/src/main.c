@@ -18,7 +18,9 @@
 #include "../third_party/stb_image.h"
 #include <cjson/cJSON.h>
 
-#define HOLODECK_VERSION "1.0.0"
+#ifndef HOLODECK_VERSION
+#define HOLODECK_VERSION "dev"
+#endif
 #define CONTROL_PORT 47100
 
 static char data_dir[512] = HOLODECK_DATA;

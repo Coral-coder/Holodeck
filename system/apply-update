@@ -1,0 +1,21 @@
+#!/bin/bash
+# Installs a Holodeck update tarball (checked by the control page against the release checksum).
+set -euo pipefail
+TAR="$1"; TAG="$2"
+[[ "$TAR" == /var/lib/holodeck/update/* && -f "$TAR" ]] || { echo "bad path"; exit 2; }
+[[ "$TAG" =~ ^v[0-9A-Za-z._-]{1,30}$ ]] || { echo "bad tag"; exit 2; }
+# only our own files, no absolute or parent paths, no links
+while IFS= read -r line; do
+  name="${line##* }"
+  case "${line:0:1}" in -|d) ;; *) echo "unexpected entry type: $line"; exit 3;; esac
+  [[ "$name" == ..* || "$name" == /* || "$name" == *"/../"* ]] && { echo "bad path $name"; exit 3; }
+  case "$name" in usr/bin/holodeck|usr/share/holodeck|usr/share/holodeck/*|usr/lib/holodeck|usr/lib/holodeck/*|etc/systemd/system/holodeck.service|etc/systemd/system/holodeck-web.service|usr/|usr/bin/|usr/share/|usr/lib/|etc/|etc/systemd/|etc/systemd/system/) ;;
+    *) echo "unexpected file $name"; exit 3;; esac
+done < <(tar -tvzf "$TAR" | awk '{print substr($1,1,1) " " $NF}')
+tar -xzf "$TAR" -C / --no-same-owner --no-overwrite-dir
+echo "$TAG" > /usr/share/holodeck/VERSION
+chmod 755 /usr/bin/holodeck /usr/lib/holodeck/apply-update /usr/lib/holodeck/holodeck_web.py
+rm -f "$TAR"
+systemctl daemon-reload
+systemctl restart holodeck.service
+systemctl --no-block restart holodeck-web.service

@@ -2,11 +2,12 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 
-static const char *font_paths[2] = {
+static const char *font_paths[3] = {
     HOLODECK_SHARE "/fonts/GreatVibes-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
 };
-static char font_override[2][512];
+static char font_override[3][512];
 typedef struct { int font, px; TTF_Font *f; } FontCache;
 static FontCache cache[16];
 static int ncache;

@@ -1,6 +1,7 @@
 // Shared 2D effects: sprites, snow, sparks, Santa, shooting stars, greeting text.
 #include "common.h"
 #include "fx.h"
+#include "theme.h"
 #include "../third_party/stb_image.h"
 
 static const char *SPRITE_VS =
@@ -95,10 +96,31 @@ void snow_update(const Frame *f, float amount, float wind) {
     }
 }
 
+void code_draw(const Frame *f, int layer, float alpha);
 void snow_draw(const Frame *f, int layer, float alpha) {
     int n = (int)(SNOW_MAX * f->cfg->snow_amount);
     if (n <= 0 || alpha <= 0) return;
+    const Theme *th = theme_active();
+    if (th->fall == FALL_CODE) { code_draw(f, layer, alpha); return; }
     sprite_begin(f);
+    if (th->fall == FALL_SPRINKLES || th->fall == FALL_GLITTER) {
+        for (int i = 0; i < n; i++) {
+            Flake *k = &flakes[i]; bool front = k->z > 0.55f; if ((layer == 1) != front) continue;
+            float z = k->z, br = (0.4f + 0.6f * z) * alpha * (front ? 0.8f : 1.0f);
+            if (th->fall == FALL_SPRINKLES) {
+                if (i % 3 == 0) { sprite_add(k->x, k->y, 0.003f + z * z * 0.012f, 0, 1, 1, 1, br * 0.7f, 1, 0.3f); continue; }
+                const float *c = th->orn[i % 7]; float a = snow_t * (1.0f + k->speed) + k->phase;
+                float len = 0.006f + z * 0.02f;
+                sprite_streak(k->x, k->y, cosf(a), sinf(a), len, 0.002f + z * 0.005f, c[0], c[1], c[2], br, 3);
+            } else {
+                float tw = powf(0.5f + 0.5f * sinf(snow_t * (2.0f + k->speed * 3.0f) + k->phase * 5.0f), 6.0f);
+                const float *c = th->bulbs[i % 6];
+                sprite_add(k->x, k->y, 0.004f + z * z * 0.02f, snow_t + k->phase, c[0], c[1], c[2], br * (0.25f + 1.2f * tw), i % 2 ? 2 : 0, 0);
+            }
+        }
+        sprite_flush();
+        return;
+    }
     bool big = f->cfg->big_flakes;
     for (int i = 0; i < n; i++) {
         Flake *k = &flakes[i];
@@ -174,12 +196,12 @@ static const char *TEX_VS =
 "  gl_Position = vec4((uRect.xy + q) * uScale, 0.0, 1.0); }\n";
 static const char *TEX_FS =
 "#version 300 es\nprecision highp float;\n"
-"in vec2 vUV; in vec2 vP; out vec4 o; uniform sampler2D uTex; uniform vec4 uTint; uniform float uMode; uniform float uTime;\n"
+"in vec2 vUV; in vec2 vP; out vec4 o; uniform sampler2D uTex; uniform vec4 uTint; uniform float uMode; uniform float uTime; uniform vec3 uC1, uC2;\n"
 "void main(){ vec4 t = texture(uTex, vUV);\n"
 "  if (uMode < 0.5) { o = vec4(t.rgb * t.a, t.a) * uTint; return; }\n"
 // gold shimmering text: alpha from texture
 "  float a = t.a; float sweep = exp(-pow((vP.x - fract(uTime*0.18)*1.6 + 0.3)*5.0 - (vP.y-0.5)*1.5, 2.0));\n"
-"  vec3 gold = mix(vec3(1.0, 0.62, 0.18), vec3(1.0, 0.9, 0.55), smoothstep(0.2, 0.8, vP.y));\n"
+"  vec3 gold = mix(uC1, uC2, smoothstep(0.2, 0.8, vP.y));\n"
 "  vec3 c = gold * (0.85 + 0.15*sin(vP.x*20.0 + uTime*2.0)) + vec3(1.0, 0.97, 0.9) * sweep * 1.2;\n"
 "  o = vec4(c * a, a) * uTint; }\n";
 GLuint g_tex_prog;
@@ -192,6 +214,7 @@ void tex_draw(const Frame *f, GLuint tex, float cx, float cy, float w, float h, 
     glUniform4f(gl_u(g_tex_prog, "uTint"), r * a, g * a, b * a, a);
     glUniform1f(gl_u(g_tex_prog, "uMode"), (float)mode);
     glUniform1f(gl_u(g_tex_prog, "uTime"), f->t);
+    { const Theme *th = theme_active(); glUniform3fv(gl_u(g_tex_prog, "uC1"), 1, th->text1); glUniform3fv(gl_u(g_tex_prog, "uC2"), 1, th->text2); }
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tex);
     glUniform1i(gl_u(g_tex_prog, "uTex"), 0);
     glBindVertexArray(g_empty_vao);
@@ -260,7 +283,8 @@ void santa_draw(const Frame *f) {
     float u0 = santa_dir < 0 ? 0 : 1, u1 = santa_dir < 0 ? 1 : 0;   // art faces left
     float tilt = santa_dir * -0.06f * cosf((f->t - santa_start) / SANTA_DUR * PI_F);
     glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    tex_draw(f, santa_tex, santa_x, santa_y, team_w, team_h, u0, v0, u1, v1, tilt, 1, 1, 1, 1, 0);
+    { const float *tn = theme_active()->santa_tint;
+      tex_draw(f, santa_tex, santa_x, santa_y, team_w, team_h, u0, v0, u1, v1, tilt, tn[0], tn[1], tn[2], 1, 0); }
 }
 
 // ---------------- shooting stars ----------------
@@ -310,4 +334,61 @@ void fx_init(void) {
     g_tex_prog = gl_program(TEX_VS, TEX_FS, "tex");
     batch_init(&g_sprites, 8192);
     snow_init(); sparks_init(); santa_init();
+}
+
+
+// ---------------- falling code (Cyber theme) ----------------
+static const char *GLYPH_VS =
+"#version 300 es\n"
+"layout(location=0) in vec4 a0; layout(location=1) in vec4 a1;\n"
+"uniform vec2 uScale; out vec2 vUV; out vec4 vC; flat out float vG;\n"
+"void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); vUV = c; vC = a1; vG = a0.w;\n"
+"  gl_Position = vec4((a0.xy + (c - 0.5) * vec2(a0.z * 0.62, a0.z)) * uScale, 0.0, 1.0); }\n";
+static const char *GLYPH_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; in vec4 vC; flat in float vG; out vec4 o; uniform sampler2D uAtlas; uniform vec4 uGrid;\n"
+"void main(){ float g = floor(vG + 0.5); float u = uGrid.x + (g + 1.0 - vUV.x) * uGrid.z; float v = mix(uGrid.w, uGrid.y, vUV.y);\n"
+"  float a = texture(uAtlas, vec2(u, v)).a; o = vec4(vC.rgb * a * vC.a, 0.0); }\n";
+#define CODE_COLS 64
+#define CODE_GLYPHS 40
+static GLuint glyph_prog; static TextTex atlas; static int atlas_px;
+typedef struct { float y, speed, len, seed; } CodeCol;
+static CodeCol cols[CODE_COLS]; static bool code_init_done;
+void code_draw(const Frame *f, int layer, float alpha) {
+    int px = f->ch / 30; if (px < 12) px = 12;
+    if (!glyph_prog) glyph_prog = gl_program(GLYPH_VS, GLYPH_FS, "glyph");
+    if (!atlas.tex || atlas_px != px) { text_free(&atlas); atlas = text_render("0123456789ABCDEFZ$#@%&*+=<>:;.|/HOLIDAYX", 2, px); atlas_px = px; }
+    if (!atlas.tex) return;
+    float cell = 2.0f / 30.0f;               // glyph height in world units
+    int ncols = (int)(2.0f * f->aspect / (cell * 0.66f)); if (ncols > CODE_COLS) ncols = CODE_COLS;
+    if (!code_init_done) { for (int i = 0; i < CODE_COLS; i++) { cols[i].y = frange(-1, 2); cols[i].speed = frange(0.25f, 0.8f); cols[i].len = frange(10, 30); cols[i].seed = frand() * 100; } code_init_done = true; }
+    int pad = px / 4; float gw = (float)(atlas.w - 2 * pad) / CODE_GLYPHS;
+    float gx0 = (float)pad / atlas.w, gz = gw / atlas.w;
+    glUseProgram(glyph_prog); fx_set_ortho(glyph_prog, f->aspect);
+    glUniform4f(gl_u(glyph_prog, "uGrid"), gx0, (float)pad / atlas.h * 0.6f, gz, 1.0f - (float)pad / atlas.h * 0.6f);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, atlas.tex); glUniform1i(gl_u(glyph_prog, "uAtlas"), 0);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+    float amount = f->cfg->snow_amount;
+    for (int c = 0; c < ncols; c++) {
+        CodeCol *cc = &cols[c];
+        bool front = (c % 5) == 2;
+        if ((layer == 1) != front) continue;
+        if (hash11(c * 3.7f) > amount + 0.35f) continue;
+        if (layer == 0) { cc->y -= cc->speed * f->dt; if (cc->y + cc->len * cell < -1.05f) { cc->y = frange(1.05f, 1.35f); cc->speed = frange(0.3f, 0.9f); cc->len = frange(10, 30); } }
+        else { cc->y -= cc->speed * 0.5f * f->dt; if (cc->y + cc->len * cell < -1.05f) cc->y = frange(1.05f, 1.6f); }
+        float x = -f->aspect + (c + 0.5f) * (2.0f * f->aspect / ncols);
+        float headrow = floorf(cc->y / cell);
+        for (int k = 0; k < (int)cc->len; k++) {
+            float y = (headrow + k) * cell; if (y < -1.05f || y > 1.05f) continue;
+            float fade = 1.0f - k / cc->len; fade *= fade;
+            int g = (int)(hash11(c * 17.0f + (headrow + k) * 3.1f + floorf(f->t * (k == 0 ? 12.0f : 3.0f) + cc->seed)) * CODE_GLYPHS) % CODE_GLYPHS;
+            float *d = batch_push(&g_sprites); if (!d) { batch_draw(&g_sprites); d = batch_push(&g_sprites); }
+            float br = alpha * (front ? 0.55f : 0.85f);
+            d[0] = x; d[1] = y; d[2] = cell * (front ? 1.25f : 1.0f); d[3] = (float)g;
+            if (k == 0) { d[4] = 0.85f; d[5] = 1.0f; d[6] = 0.9f; d[7] = br * 1.3f; }
+            else { d[4] = 0.1f; d[5] = 1.0f; d[6] = 0.35f; d[7] = br * fade * 0.8f; }
+            for (int q = 8; q < 16; q++) d[q] = 0;
+        }
+    }
+    batch_draw(&g_sprites);
 }

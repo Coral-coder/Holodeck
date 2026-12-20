@@ -16,7 +16,7 @@ void config_defaults(Config *c) {
     c->snow_amount = 0.55f; c->wind = 0.3f; c->big_flakes = true;
     c->santa = true; c->santa_every = 4; c->shooting_stars = true; c->magic_swirl = true;
     c->greet = true; snprintf(c->greet_text, sizeof c->greet_text, "Merry Christmas");
-    c->countdown = true; c->volume = 0.8f; c->fps = 60;
+    c->countdown = true; c->volume = 0.8f; c->fps = 60; snprintf(c->theme, sizeof c->theme, "classic");
 }
 
 static double num(cJSON *o, const char *k, double d) { cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k); return cJSON_IsNumber(v) ? v->valuedouble : d; }
@@ -100,6 +100,7 @@ bool config_load(Config *c, const char *path) {
     if (cJSON_IsObject(ny)) c->countdown = boo(ny, "countdown", true);
     cJSON *v = cJSON_GetObjectItemCaseSensitive(root, "video");
     if (cJSON_IsObject(v)) c->volume = clampf((float)num(v, "volume", 0.8), 0, 1);
+    str(root, "theme", c->theme, sizeof c->theme);
     c->fps = (int)num(root, "fps", 60); if (c->fps < 20) c->fps = 20; if (c->fps > 60) c->fps = 60;
     cJSON_Delete(root);
     return true;

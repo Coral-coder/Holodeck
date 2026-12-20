@@ -2,6 +2,7 @@
 #include "common.h"
 #include "fx.h"
 #include "video.h"
+#include "theme.h"
 #include <SDL2/SDL.h>
 #include <qrencode.h>
 #include <dirent.h>
@@ -90,7 +91,7 @@ static const char *GRID_FS =
 "  col = mix(col, vec3(1.0, 0.2 + 0.1*sin(uTime*4.0), 0.25), corner * 0.8);\n"
 "  o = vec4(col, 1.0); }\n";
 static const char *THERM_FS =
-"#version 300 es\nprecision highp float; in vec2 vUV; out vec4 o; uniform vec2 uSize; uniform float uTime;\n"
+"#version 300 es\nprecision highp float; in vec2 vUV; out vec4 o; uniform vec2 uSize; uniform float uTime; uniform vec3 uF1, uF2;\n"
 "float sdBox(vec2 p, vec2 b, float r){ vec2 d = abs(p) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }\n"
 "void main(){ float s = uSize.y * 0.045; vec2 c = vec2(uSize.x - s*1.4, s*1.5); vec2 p = (vUV*uSize - c) / s;\n"
 "  if (abs(p.x) > 1.2 || abs(p.y) > 1.6) { o = vec4(0); return; }\n"
@@ -99,7 +100,7 @@ static const char *THERM_FS =
 "  float inner = min(sdBox(p - vec2(0.0, 0.2), vec2(0.09, 0.62), 0.09), length(p - vec2(0.0, -0.75)) - 0.24);\n"
 "  float stripe = step(0.5, fract((p.y + p.x*0.6)*2.2 - uTime*0.4));\n"
 "  vec3 glass = vec3(0.95);\n"
-"  vec3 fill = mix(vec3(0.85, 0.08, 0.12), vec3(1.0), stripe * step(-0.4, p.y));\n"
+"  vec3 fill = mix(uF1, uF2, stripe * step(-0.4, p.y));\n"
 "  float pulse = 0.7 + 0.3*sin(uTime*2.0);\n"
 "  float a = 1.0 - smoothstep(-aa, aa, body); float f = 1.0 - smoothstep(-aa, aa, inner);\n"
 "  vec3 col = mix(glass*0.25, fill*pulse, f);\n"
@@ -338,6 +339,7 @@ static void start_item(int i) {
         video = video_open(p, cfg.volume); video_plays = it->plays; cur_scene = 3;
     } else {
         cur_scene = scene_id(it->name);
+        theme_resolve(cfg.theme, cur_scene == 0);
         if (cur_scene == 0) tree_enter(); else if (cur_scene == 1) flakes_enter(); else fireworks_enter();
     }
     sparks_clear();
@@ -554,6 +556,7 @@ int main(int argc, char **argv) {
             if (it->type == ITEM_SCENE && item_t > it->seconds) { int n = next_index(cur, 1); if (n != cur) request_item(n); else item_t = 0; }
         }
 
+        { static const Theme *last_theme; theme_resolve(cfg.theme, false); if (theme_active() != last_theme) { last_theme = theme_active(); still_ready = false; } }
         Frame fr = { 0 };
         fr.t = t; fr.dt = dt; fr.cw = scene_rt.w; fr.ch = scene_rt.h; fr.aspect = (float)scene_rt.w / (float)scene_rt.h; fr.cfg = &cfg;
         fr.photo_count = photo_count; fr.photo_array = photo_array;
@@ -644,6 +647,7 @@ int main(int argc, char **argv) {
             glUseProgram(prog_therm);
             glUniform2f(gl_u(prog_therm, "uSize"), (float)comp_rt.w, (float)comp_rt.h);
             glUniform1f(gl_u(prog_therm, "uTime"), t);
+            glUniform3fv(gl_u(prog_therm, "uF1"), 1, theme_active()->therm1); glUniform3fv(gl_u(prog_therm, "uF2"), 1, theme_active()->therm2);
             gl_fullscreen();
         }
         glDisable(GL_BLEND);

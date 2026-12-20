@@ -52,6 +52,7 @@ nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
  <div class="card"><h2>Now playing</h2><div class="now" id="nowName">…</div><div class="sub" id="nowSub"></div>
   <div class="btns" style="margin-top:12px"><button class="big" onclick="cmd('prev')">◀ Back</button><button class="big pri" onclick="cmd('next')">Next ▶</button></div>
   <div class="btns" style="margin-top:8px"><button class="big gold" onclick="cmd('santa');toast('Here comes Santa')">🦌 Santa now</button><button class="big" id="qrBtn" onclick="toggleQR()">Show QR</button></div></div>
+ <div class="card"><h2>Theme</h2><div class="chips" id="themeChips"></div></div>
  <div class="card"><h2>Tree lights</h2><div class="chips" id="lightChips"></div></div>
  <div class="card"><h2>Quick</h2>
   <div class="row"><label>Brightness</label><input type="range" min="0.1" max="1" step="0.01" data-k="display.brightness"></div>
@@ -153,6 +154,7 @@ function renderShow(){const st=S.status;$('#dot').classList.toggle('on',!!st.liv
   $('#nowSub').textContent=st.live?`${st.out?st.out[0]+'×'+st.out[1]:''} · ${Math.round(st.fps||0)} fps · ${st.photos||0} photo ornaments`+(st.temp?` · ${Math.round(st.temp)}°C`:'')+(st.hot?' · running hot, tree is a still picture':''):'';
   $('#qrBtn').textContent=st.setup?'Hide QR':'Show QR';
   const lc=$('#lightChips');lc.innerHTML='';for(const l of S.lights){const b=document.createElement('button');b.className='chip'+(S.config.tree.lights==l?' on':'');b.textContent=LIGHT_NAMES[l]||l;b.onclick=()=>{S.config.tree.lights=l;save();renderShow()};lc.append(b)}
+  const tc=$('#themeChips');tc.innerHTML='';for(const [id,nm] of (S.themes||[])){const b=document.createElement('button');b.className='chip'+((S.config.theme||'classic')==id?' on':'');b.textContent=nm;b.onclick=()=>{S.config.theme=id;save();renderShow()};tc.append(b)}
   $('#sysInfo').textContent=`Holodeck ${S.version||''}`+(st.live?` · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:'');
   $('#wifiCard').hidden=!S.hotspot;
   const u=S.update||{};$('#updInfo').textContent={current:'Up to date',available:'Update ready: '+u.latest,downloading:'Downloading '+(u.latest||''),installing:'Installing '+(u.latest||''),installed:'Updated to '+(u.latest||''),checking:'Checking…',error:'Last check failed: '+(u.error||'')}[u.state]||'Checks for updates every 6 hours'}

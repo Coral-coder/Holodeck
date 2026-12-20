@@ -60,7 +60,7 @@ cat $CMD
 
 # ---- checks: fail the build if anything on the boot path is missing ----
 for b in /usr/bin/holodeck /usr/bin/nmcli /usr/sbin/rfkill /usr/bin/systemctl /usr/sbin/dnsmasq /usr/bin/ip /usr/bin/python3 /usr/bin/sudo /usr/lib/holodeck/apply-update; do test -x "$b" || { echo "MISSING $b"; exit 1; }; done
-for f in /usr/share/holodeck/fonts/GreatVibes-Regular.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /usr/share/holodeck/sprites/santa.png /usr/share/holodeck/web/index.html /usr/share/holodeck/web/pair.html /usr/share/holodeck/VERSION /etc/ssl/certs/ca-certificates.crt; do test -s "$f" || { echo "MISSING $f"; exit 1; }; done
+for f in /usr/share/holodeck/fonts/GreatVibes-Regular.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf /usr/share/holodeck/sprites/santa.png /usr/share/holodeck/web/index.html /usr/share/holodeck/web/pair.html /usr/share/holodeck/VERSION /etc/ssl/certs/ca-certificates.crt; do test -s "$f" || { echo "MISSING $f"; exit 1; }; done
 for g in video render input audio; do getent group $g >/dev/null || { echo "MISSING group $g"; exit 1; }; done
 systemctl is-enabled holodeck.service holodeck-web.service NetworkManager.service
 sudo -l -U holodeck

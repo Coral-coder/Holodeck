@@ -40,7 +40,7 @@ static const char *FLAKE_FS =
 
 static const char *AURORA_FS =
 "#version 300 es\nprecision highp float;\n"
-"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uAspect;\n"
+"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uAspect; uniform float uGain;\n"
 "float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }\n"
 "float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h(i), h(i+vec2(1,0)), f.x), mix(h(i+vec2(0,1)), h(i+vec2(1,1)), f.x), f.y); }\n"
 "void main(){ vec2 p = vUV; p.x *= uAspect; vec3 col = vec3(0);\n"
@@ -51,7 +51,7 @@ static const char *AURORA_FS =
 "    vec3 c = mix(vec3(0.1, 0.9, 0.55), vec3(0.45, 0.25, 0.9), smoothstep(0.0, 0.25, d) + fi*0.25);\n"
 "    col += c * band * rays * (0.22 - fi*0.04); }\n"
 "  col *= smoothstep(0.0, 0.35, vUV.y) * smoothstep(0.0, 0.3, vUV.x) * smoothstep(1.0, 0.7, vUV.x) * 0.65;\n"
-"  o = vec4(col, 0.0); }\n";
+"  o = vec4(col * uGain, 0.0); }\n";
 
 static const char *FULL_VS =
 "#version 300 es\nout vec2 vUV; void main(){ vec2 c = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); vUV = c; gl_Position = vec4(c*2.0-1.0, 0.0, 1.0); }\n";
@@ -67,13 +67,17 @@ void flakes_init(void) {
     for (int i = 0; i < NHERO; i++) respawn(&hero[i], 0.56f, true);
 }
 void flakes_enter(void) {}
-
-void flakes_draw(const Frame *f) {
+void aurora_draw(const Frame *f, float gain) {
     glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
     glUseProgram(aurora_prog);
     glUniform1f(gl_u(aurora_prog, "uTime"), f->t); glUniform1f(gl_u(aurora_prog, "uAspect"), f->aspect);
+    glUniform1f(gl_u(aurora_prog, "uGain"), gain);
     gl_fullscreen();
+}
 
+void flakes_draw(const Frame *f) {
+    aurora_draw(f, 1.0f);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
     glUseProgram(flake_prog); fx_set_ortho(flake_prog, f->aspect);
     glUniform1f(gl_u(flake_prog, "uTime"), f->t);
     for (int i = 0; i < NHERO; i++) {

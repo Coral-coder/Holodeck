@@ -24,6 +24,7 @@ MAX_PHOTOS = 16
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 SCENES = [("tree", "Christmas tree"), ("flakes", "Snowflakes"), ("fireworks", "Fireworks")]
+THEMES = [("classic", "Classic"), ("cyber", "Cyber"), ("frozen", "Frozen"), ("candy", "Candy"), ("gold", "Black & gold"), ("shuffle", "Shuffle")]
 LIGHTS = ["auto", "warm", "multi", "rainbow", "chase", "candy", "sparkle", "wipe", "burst", "breathe"]
 
 DEFAULTS = {
@@ -43,6 +44,7 @@ DEFAULTS = {
     "video": {"volume": 0.8},
     "fps": 60,
     "auto_update": True,
+    "theme": "classic",
 }
 
 lock = threading.Lock()
@@ -314,6 +316,8 @@ def clean_config(c):
     if d.get("aspect") not in ("9:16", "2:3", "3:4", "1:1", "4:3", "16:9"):
         d["aspect"] = "9:16"
     c["greeting"]["text"] = str(c["greeting"].get("text", ""))[:60]
+    if c.get("theme") not in dict(THEMES):
+        c["theme"] = "classic"
     if c["tree"].get("lights") not in LIGHTS:
         c["tree"]["lights"] = "auto"
     return c
@@ -436,7 +440,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(HTTPStatus.UNAUTHORIZED, {"error": "not paired"})
         if u.path == "/api/state":
             return self.send(200, {"config": load_config(), "status": status(), "videos": list_media("video"),
-                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "max_photos": MAX_PHOTOS,
+                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "themes": THEMES, "max_photos": MAX_PHOTOS,
                                    "hotspot": hotspot_active(), "version": installed_version(), "update": UPDATE_STATE})
         m = re.match(r"^/media/photos/([^/]+)$", u.path)
         if m:

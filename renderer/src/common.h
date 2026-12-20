@@ -109,6 +109,7 @@ typedef struct {
     bool countdown;
     float volume;
     int fps;
+    char theme[32];
 } Config;
 void config_defaults(Config *c);
 bool config_load(Config *c, const char *path);

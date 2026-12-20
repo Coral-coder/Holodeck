@@ -2,6 +2,8 @@
 // photo ornaments, garland, star topper, presents and magic.
 #include "common.h"
 #include "fx.h"
+#include "theme.h"
+void aurora_draw(const Frame *f, float gain);
 
 #define MAX_SPRIGS 7000
 #define MAX_BULBS 420
@@ -12,7 +14,7 @@ static const float BASE_Y = -0.62f, TOP_Y = 0.56f, RADIUS = 0.44f;
 static const float CAM_D = 3.4f, CAM_Y = 0.05f, CAM_TILT = 0.07f;
 
 typedef struct { float x, y, z, h, th, d, u; int strand; float seed; } Bulb;
-typedef struct { float x, y, z, r; float cr, cg, cb; int type; float th, h, seed; int layer; } Orn;
+typedef struct { float x, y, z, r; float cr, cg, cb; int type; float th, h, seed; int layer; int pi; } Orn;
 
 static Bulb bulbs[MAX_BULBS]; static int nbulbs;
 static Orn orns[MAX_ORN]; static int norns;
@@ -27,6 +29,9 @@ static float star_boost;
 static float swirl_t = -1, swirl_next = 20;
 static int spot_idx = -1; static float spot_t = -1, spot_next = 14;
 static int photo_slots[MAX_PHOTOS];
+#define MAX_WIRE 2600
+static float wire[MAX_WIRE][5]; static int nwire;   // x y z h u
+static GLuint grid_prog;
 
 static float tree_r(float h) {
     float env = RADIUS * powf(1.0f - h, 1.05f);
@@ -39,7 +44,7 @@ static float tree_y(float h) { return BASE_Y + h * (TOP_Y - BASE_Y); }
 static const char *SPRIG_VS =
 "#version 300 es\n"
 "layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2; layout(location=3) in vec4 a3;\n"
-"uniform mat4 uProj; uniform mat4 uView; uniform float uSpin; uniform sampler2D uBulbs; uniform vec3 uAmb;\n"
+"uniform mat4 uProj; uniform mat4 uView; uniform float uSpin; uniform sampler2D uBulbs; uniform vec3 uAmb; uniform vec3 uLeaf1, uLeaf2;\n"
 "out vec2 vUV; out vec3 vCol; out float vFrost; out float vSeed;\n"
 "void main(){\n"
 "  vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c;\n"
@@ -56,7 +61,7 @@ static const char *SPRIG_VS =
 "  gl_Position = uProj * vp;\n"
 "  vec3 L = texelFetch(uBulbs, ivec2(int(a2.x),0), 0).rgb * a3.x + texelFetch(uBulbs, ivec2(int(a2.y),0), 0).rgb * a3.y + texelFetch(uBulbs, ivec2(int(a2.z),0), 0).rgb * a3.z;\n"
 "  float shade = (0.30 + 0.70*(0.5+0.5*zr)) * (0.45 + 0.55*d);\n"
-"  vec3 base = mix(vec3(0.01,0.06,0.03), vec3(0.04,0.2,0.08), a1.z);\n"
+"  vec3 base = mix(uLeaf1, uLeaf2, a1.z);\n"
 "  vCol = base * shade + L * 0.55 * (0.35 + 0.65*d) * (0.35 + 0.65*(0.5+0.5*zr)) + uAmb * 0.05 * shade;\n"
 "  vFrost = a3.w * (0.4 + 0.6*(0.5+0.5*zr));\n"
 "}\n";
@@ -139,7 +144,7 @@ static const char *STAR_VS =
 "  gl_Position = vec4((uPos.xy + c * uPos.z * 3.2) * uScale, 0.0, 1.0); }\n";
 static const char *STAR_FS =
 "#version 300 es\nprecision highp float;\n"
-"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uBoost;\n"
+"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uBoost; uniform vec3 uS1, uS2, uSG;\n"
 "float sdStar5(vec2 p, float r, float rf){ const vec2 k1 = vec2(0.809016994375, -0.587785252292); const vec2 k2 = vec2(-k1.x, k1.y);\n"
 "  p.x = abs(p.x); p -= 2.0*max(dot(k1,p),0.0)*k1; p -= 2.0*max(dot(k2,p),0.0)*k2; p.x = abs(p.x); p.y -= r;\n"
 "  vec2 ba = rf*vec2(-k1.y,k1.x) - vec2(0,1); float h = clamp(dot(p,ba)/dot(ba,ba), 0.0, r);\n"
@@ -150,14 +155,14 @@ static const char *STAR_FS =
 "  float seg = 6.2831853/10.0; float a2 = mod(ang + 1.5707963, seg) - seg*0.5;\n"
 "  float facet = sign(a2); float lit = 0.62 + 0.38 * facet * sin(floor((ang + 1.5707963)/seg)*0.63 + 0.9);\n"
 "  float edge = smoothstep(-0.12, 0.0, d);\n"
-"  vec3 gold = mix(vec3(1.0, 0.68, 0.2), vec3(1.0, 0.93, 0.62), lit);\n"
+"  vec3 gold = mix(uS1, uS2, lit);\n"
 "  vec3 col = gold * (0.75 + 0.5*lit) * (1.0 - 0.35*edge) + vec3(1.0, 0.98, 0.9) * exp(-r*r*7.0) * 1.1;\n"
 "  float tw = 0.85 + 0.15*sin(uTime*2.3) + uBoost;\n"
 "  float glow = (exp(-r*1.25)*0.55 + exp(-r*r*0.6)*0.25) * tw;\n"
 "  float rays = 0.0; for (int i=0;i<2;i++){ float rot = uTime*(0.08 + 0.05*float(i)) + float(i)*0.39;\n"
 "     rays += pow(abs(cos((ang + rot)*4.0)), 120.0) * exp(-r*(0.9 - 0.25*uBoost)) * (0.9 - 0.4*float(i)); }\n"
 "  rays += pow(abs(cos(ang*2.0 + 0.0)), 600.0) * exp(-r*0.55) * 0.8;\n"
-"  vec3 glowc = vec3(1.0, 0.8, 0.45) * glow + vec3(1.0, 0.92, 0.75) * rays * tw;\n"
+"  vec3 glowc = uSG * glow + mix(uSG, vec3(1.0), 0.5) * rays * tw;\n"
 "  o = vec4(col * body + glowc * (1.0 - body), body); }\n";
 
 static const char *GIFT_VS =
@@ -190,6 +195,20 @@ static const char *GIFT_FS =
 "  float glint = pow(max(0.0, sin(uTime*1.3 + uSeed*10.0)), 40.0) * exp(-dot(p - vec2(0.62, 0.8), p - vec2(0.62, 0.8))*200.0);\n"
 "  col += vec3(1.0, 0.95, 0.8) * glint * 2.0;\n"
 "  o = vec4(col * a, a); }\n";
+
+static const char *GRIDBG_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uHorizon; uniform float uAspect; uniform vec3 uC1, uC2;\n"
+"void main(){ vec2 p = vUV; float hz = uHorizon; vec3 col = vec3(0);\n"
+"  if (p.y < hz) { float dy = hz - p.y; float z = 0.06 / dy; float x = (p.x - 0.5) * uAspect * z * 6.0;\n"
+"    float gx = abs(fract(x) - 0.5); float gz = abs(fract(z * 1.2 + uTime * 0.35) - 0.5);\n"
+"    float lw = fwidth(x) * 1.2, lz = fwidth(z * 1.2) * 1.2;\n"
+"    float line = max(1.0 - smoothstep(0.0, lw, 0.5 - gx), 1.0 - smoothstep(0.0, lz, 0.5 - gz));\n"
+"    float fade = smoothstep(0.0, 0.06, dy) * exp(-z * 0.25) * smoothstep(0.5, 0.2, abs(p.x - 0.5));\n"
+"    col = mix(uC2, uC1, smoothstep(0.0, hz, dy)) * line * fade * 0.55; }\n"
+"  float horizon = exp(-pow((p.y - hz) * 90.0, 2.0)) * smoothstep(0.5, 0.1, abs(p.x - 0.5));\n"
+"  col += uC2 * horizon * 0.6;\n"
+"  o = vec4(col, 0.0); }\n";
 
 static const char *GROUND_FS =
 "#version 300 es\nprecision highp float;\n"
@@ -233,7 +252,7 @@ void tree_init(void) {
         o->th = rng_range(&R, 0, 2 * PI_F); o->h = h;
         float r = tree_r(h) * 1.0f; o->x = r * cosf(o->th); o->z = r * sinf(o->th); o->y = tree_y(h) - 0.02f;
         o->r = 0.021f + 0.012f * rng_f(&R) * (1.0f - h * 0.5f);
-        int c = (int)(rng_f(&R) * 7) % 7; o->cr = pal[c][0]; o->cg = pal[c][1]; o->cb = pal[c][2];
+        int c = (int)(rng_f(&R) * 7) % 7; o->cr = pal[c][0]; o->cg = pal[c][1]; o->cb = pal[c][2]; o->pi = c;
         o->type = 0; o->seed = rng_f(&R); o->layer = 0;
     }
     // photo ornament slots: evenly around the tree at mid heights
@@ -242,7 +261,7 @@ void tree_init(void) {
         float h = 0.18f + 0.5f * fractf(i * 0.618f);
         o->th = i * 2.39996f; o->h = h;
         float r = tree_r(h) * 1.03f; o->x = r * cosf(o->th); o->z = r * sinf(o->th); o->y = tree_y(h) - 0.03f;
-        o->r = 0.05f - 0.012f * h; o->cr = 0.75f; o->cg = 0.08f; o->cb = 0.1f; o->type = 1; o->layer = i; o->seed = rng_f(&R);
+        o->r = 0.05f - 0.012f * h; o->cr = 0.75f; o->cg = 0.08f; o->cb = 0.1f; o->type = 1; o->layer = i; o->seed = rng_f(&R); o->pi = 102;
     }
     // garland beads: two gold and one silver strand
     for (int g = 0; g < 3; g++) {
@@ -254,7 +273,7 @@ void tree_init(void) {
             Orn *o = &orns[norns++];
             float r = tree_r(h) * 1.02f; o->x = r * cosf(th); o->z = r * sinf(th); o->y = tree_y(h) - sag;
             o->th = th; o->h = h; o->r = 0.0065f;
-            if (g == 2) { o->cr = 0.8f; o->cg = 0.82f; o->cb = 0.9f; } else { o->cr = 0.95f; o->cg = 0.7f; o->cb = 0.25f; }
+            o->pi = g == 2 ? 101 : 100;
             o->type = 2; o->seed = rng_f(&R); o->layer = 0;
         }
     }
@@ -293,13 +312,27 @@ void tree_init(void) {
     for (int i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16)); glVertexAttribDivisor(i, 1); }
     glBindVertexArray(0); free(buf);
 
+    // neon wire outline (used by themes like Cyber): tier rings, ribs and a spiral
+    nwire = 0;
+    for (int tier = 0; tier <= TIERS && nwire < MAX_WIRE; tier++) {
+        float h = tier / (float)TIERS * 0.98f; if (h < 0.005f) h = 0.005f;
+        float r = tree_r(fminf(h + 0.002f, 0.999f)) * 1.04f; int n = (int)(40 + 220 * r);
+        for (int i = 0; i < n && nwire < MAX_WIRE; i++) { float a = i * 2 * PI_F / n;
+            wire[nwire][0] = r * cosf(a); wire[nwire][1] = tree_y(h) - 0.03f; wire[nwire][2] = r * sinf(a); wire[nwire][3] = h; wire[nwire][4] = (float)i / n; nwire++; }
+    }
+    for (int rib = 0; rib < 14; rib++) { float a = rib * 2 * PI_F / 14;
+        for (int i = 0; i < 70 && nwire < MAX_WIRE; i++) { float h = i / 70.0f * 0.99f; float r = tree_r(h) * 1.03f;
+            wire[nwire][0] = r * cosf(a); wire[nwire][1] = tree_y(h) - 0.03f * (1 - fractf(h * TIERS)); wire[nwire][2] = r * sinf(a); wire[nwire][3] = h; wire[nwire][4] = rib / 14.0f; nwire++; } }
+    for (int i = 0; i < 600 && nwire < MAX_WIRE; i++) { float u = i / 600.0f; float h = u * 0.97f; float a = u * 5 * 2 * PI_F; float r = tree_r(h) * 1.06f;
+        wire[nwire][0] = r * cosf(a); wire[nwire][1] = tree_y(h); wire[nwire][2] = r * sinf(a); wire[nwire][3] = h; wire[nwire][4] = u; nwire++; }
+    grid_prog = gl_program("#version 300 es\nout vec2 vUV; void main(){ vec2 c = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); vUV = c; gl_Position = vec4(c*2.0-1.0, 0.0, 1.0); }\n", GRIDBG_FS, "gridbg");
     sprig_prog = gl_program(SPRIG_VS, SPRIG_FS, "sprig");
     orn_prog = gl_program(ORN_VS, ORN_FS, "ornament");
     bulb_prog = gl_program(BULB_VS, BULB_FS, "bulb");
     star_prog = gl_program(STAR_VS, STAR_FS, "star");
     gift_prog = gl_program(GIFT_VS, GIFT_FS, "gift");
     ground_prog = gl_program(GIFT_VS, GROUND_FS, "ground");
-    batch_init(&orn_batch, MAX_ORN + 8); batch_init(&bulb_batch, MAX_BULBS + 8);
+    batch_init(&orn_batch, MAX_ORN + 8); batch_init(&bulb_batch, MAX_BULBS + MAX_WIRE + 8);
     glGenTextures(1, &bulb_tex); glBindTexture(GL_TEXTURE_2D, bulb_tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 512, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -310,8 +343,7 @@ void tree_enter(void) { swirl_next = 0; }
 // ---------------- light shows ----------------
 static const char *PATTERNS[] = { "warm", "multi", "rainbow", "chase", "candy", "sparkle", "wipe", "burst", "breathe" };
 #define NPAT 9
-static const float C9[6][3] = { {1,0.1f,0.06f}, {0.1f,1,0.2f}, {0.15f,0.3f,1}, {1,0.5f,0.05f}, {1,0.2f,0.75f}, {1,0.82f,0.25f} };
-static const float WARM[3] = { 1.0f, 0.72f, 0.36f };
+static const float (*C9)[3]; static const float *WARM; static bool PAL_RAINBOW;
 static float burst_x[3], burst_y[3], burst_z[3], burst_t[3]; static int burst_c[3];
 
 void hsv2rgb(float h, float s, float v, float *r, float *g, float *b) {
@@ -325,11 +357,14 @@ static void pattern_color(int pat, const Bulb *b, int i, float t, float out[3]) 
     switch (pat) {
     case 0: r = WARM[0]; g = WARM[1]; bl = WARM[2]; k = 0.72f + 0.28f * sinf(t * (1.5f + b->seed * 2) + b->seed * 40); if (hash11(floorf(t * 3) + i) > 0.985f) k = 0.25f; break;
     case 1: { int c = i % 6; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2]; k = 0.75f + 0.25f * sinf(t * (1.0f + b->seed) + b->seed * 30); } break;
-    case 2: hsv2rgb(b->h * 1.4f - t * 0.22f + b->strand * 0.07f, 0.95f, 1, &r, &g, &bl); break;
+    case 2: if (PAL_RAINBOW) { float x = fractf(b->h * 1.4f - t * 0.22f + b->strand * 0.07f) * 6.0f; int a0 = (int)x % 6, a1 = (a0 + 1) % 6; float fr = x - floorf(x);
+                r = mixf(C9[a0][0], C9[a1][0], fr); g = mixf(C9[a0][1], C9[a1][1], fr); bl = mixf(C9[a0][2], C9[a1][2], fr); }
+            else hsv2rgb(b->h * 1.4f - t * 0.22f + b->strand * 0.07f, 0.95f, 1, &r, &g, &bl); break;
     case 3: { int c = (b->strand + (int)(t / 6)) % 6; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2];
               float w = 0.5f + 0.5f * sinf(b->u * 48 - t * 7); k = 0.12f + 0.88f * w * w * w * w; } break;
-    case 4: { int on = ((int)floorf(b->u * 58 + t * 2.5f) + b->strand) & 1; if (on) { r = 1; g = 0.08f; bl = 0.08f; } else { r = 1; g = 0.95f; bl = 0.92f; } } break;
-    case 5: { r = 0.7f; g = 0.82f; bl = 1.0f; k = 0.35f; float hsh = hash11(floorf(t * 9) * 1.37f + i * 7.13f); if (hsh > 0.92f) k = 1.6f; else if (hsh > 0.86f) k = 0.9f; } break;
+    case 4: { int on = ((int)floorf(b->u * 58 + t * 2.5f) + b->strand) & 1; if (!PAL_RAINBOW) { if (on) { r = 1; g = 0.08f; bl = 0.08f; } else { r = 1; g = 0.95f; bl = 0.92f; } }
+              else { const float *c = on ? C9[0] : C9[1]; r = c[0]; g = c[1]; bl = c[2]; } } break;
+    case 5: { r = PAL_RAINBOW ? WARM[0] : 0.7f; g = PAL_RAINBOW ? WARM[1] : 0.82f; bl = PAL_RAINBOW ? WARM[2] : 1.0f; k = 0.35f; float hsh = hash11(floorf(t * 9) * 1.37f + i * 7.13f); if (hsh > 0.92f) k = 1.6f; else if (hsh > 0.86f) k = 0.9f; } break;
     case 6: { int c0 = (int)(t / 3.0f) % 6, c1 = (c0 + 5) % 6; float line = 1.0f - fractf(t / 3.0f) * 1.15f;
               int c = b->h > line ? c0 : c1; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2]; float e = fabsf(b->h - line); if (e < 0.04f) k = 1.7f; } break;
     case 7: { r = WARM[0] * 0.35f; g = WARM[1] * 0.35f; bl = WARM[2] * 0.35f;
@@ -337,7 +372,7 @@ static void pattern_color(int pat, const Bulb *b, int i, float t, float out[3]) 
                   float dx = b->x - burst_x[s], dy = b->y - burst_y[s], dz = b->z - burst_z[s]; float d = sqrtf(dx * dx + dy * dy + dz * dz);
                   float shell = expf(-powf((d - age * 0.45f) * 18.0f, 2)) * (1.0f - age / 1.6f) * 1.8f;
                   const float *cc = C9[burst_c[s]]; r += cc[0] * shell; g += cc[1] * shell; bl += cc[2] * shell; } } break;
-    case 8: { float w = 0.5f + 0.5f * sinf(t * 1.3f - b->h * 4.0f); r = 1.0f; g = 0.78f; bl = 0.32f; k = 0.25f + 0.85f * w; } break;
+    case 8: { float w = 0.5f + 0.5f * sinf(t * 1.3f - b->h * 4.0f); r = PAL_RAINBOW ? WARM[0] : 1.0f; g = PAL_RAINBOW ? WARM[1] : 0.78f; bl = PAL_RAINBOW ? WARM[2] : 0.32f; k = 0.25f + 0.85f * w; } break;
     }
     out[0] = r * k; out[1] = g * k; out[2] = bl * k;
 }
@@ -348,6 +383,8 @@ static int pattern_from_name(const char *n) { for (int i = 0; i < NPAT; i++) if 
 void tree_draw(const Frame *f) {
     const Config *cfg = f->cfg;
     float t = f->t;
+    const Theme *th = theme_active();
+    C9 = th->bulbs; WARM = th->warm; PAL_RAINBOW = th->palette_rainbow;
     spin_angle += cfg->spin * f->dt;
     if (star_boost > 0) star_boost = fmaxf(0, star_boost - f->dt * 0.8f);
 
@@ -375,6 +412,16 @@ void tree_draw(const Frame *f) {
     mat4 view = mat4_mul(mat4_rot_x(CAM_TILT), mat4_mul(mat4_translate(0, -CAM_Y, -CAM_D), mat4_rot_y(spin_angle)));
     mat4 vp = mat4_mul(proj, view);
 
+    // themed backdrop
+    if (th->bg == BG_GRID) {
+        glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+        glUseProgram(grid_prog);
+        vec3 base = mat4_project(vp, (vec3){ 0, BASE_Y - 0.05f, 0 }, NULL);
+        glUniform1f(gl_u(grid_prog, "uTime"), t); glUniform1f(gl_u(grid_prog, "uAspect"), f->aspect);
+        glUniform1f(gl_u(grid_prog, "uHorizon"), base.y * 0.5f + 0.5f);
+        glUniform3fv(gl_u(grid_prog, "uC1"), 1, th->bulbs[0]); glUniform3fv(gl_u(grid_prog, "uC2"), 1, th->bulbs[1]);
+        gl_fullscreen();
+    } else if (th->bg == BG_AURORA) aurora_draw(f, 0.8f);
     // ground glow
     glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
     glUseProgram(ground_prog); fx_set_ortho(ground_prog, f->aspect);
@@ -390,9 +437,10 @@ void tree_draw(const Frame *f) {
     glUniformMatrix4fv(gl_u(sprig_prog, "uView"), 1, GL_FALSE, view.m);
     glUniform1f(gl_u(sprig_prog, "uSpin"), spin_angle);
     glUniform3f(gl_u(sprig_prog, "uAmb"), amb[0], amb[1], amb[2]);
+    glUniform3fv(gl_u(sprig_prog, "uLeaf1"), 1, th->leaf1); glUniform3fv(gl_u(sprig_prog, "uLeaf2"), 1, th->leaf2);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bulb_tex); glUniform1i(gl_u(sprig_prog, "uBulbs"), 0);
     glBindVertexArray(sprig_vao);
-    int ns = (int)(nsprigs * clampf(cfg->foliage, 0, 1));
+    int ns = (int)(nsprigs * clampf(cfg->foliage, 0, 1) * th->foliage);
     if (ns > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ns);
     glBindVertexArray(0);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
@@ -432,7 +480,8 @@ void tree_draw(const Frame *f) {
         }
         float *d = batch_push(&orn_batch); if (!d) break;
         d[0] = x; d[1] = py; d[2] = pz; d[3] = r;
-        d[4] = o->cr; d[5] = o->cg; d[6] = o->cb; d[7] = (float)o->type;
+        const float *oc = o->pi == 100 ? th->garland1 : o->pi == 101 ? th->garland2 : o->pi == 102 ? th->photo_glass : th->orn[o->pi % 7];
+        d[4] = oc[0]; d[5] = oc[1]; d[6] = oc[2]; d[7] = (float)o->type;
         d[8] = ox; d[9] = 0; d[10] = oz; d[11] = (float)o->layer;
         d[12] = 1.0f; d[13] = o->seed; d[14] = alpha; d[15] = 0;
     }
@@ -452,6 +501,21 @@ void tree_draw(const Frame *f) {
         d[4] = bulb_rgb[i][0]; d[5] = bulb_rgb[i][1]; d[6] = bulb_rgb[i][2]; d[7] = 1.0f;
         for (int k = 8; k < 16; k++) d[k] = 0;
     }
+    if (th->wire) {
+        float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
+        for (int i = 0; i < nwire; i++) {
+            float x = wire[i][0] * cs + wire[i][2] * sn, z = -wire[i][0] * sn + wire[i][2] * cs;
+            float vy = wire[i][1] - CAM_Y, vz = z - CAM_D;
+            float k = fractf(wire[i][3] * 1.5f - t * 0.18f);
+            float pulse = 0.35f + 0.65f * powf(0.5f + 0.5f * sinf(wire[i][3] * 30.0f - t * 3.0f + wire[i][4] * 6.28f), 6.0f);
+            float back = 0.35f + 0.65f * clampf(0.5f + z / (RADIUS * 2.0f), 0, 1);
+            const float *c0 = th->bulbs[0], *c1 = th->bulbs[1];
+            float *d = batch_push(&bulb_batch); if (!d) break;
+            d[0] = x; d[1] = vy * ct - vz * st; d[2] = vy * st + vz * ct; d[3] = 0.017f;
+            d[4] = mixf(c0[0], c1[0], k); d[5] = mixf(c0[1], c1[1], k); d[6] = mixf(c0[2], c1[2], k); d[7] = 0.95f * pulse * back;
+            for (int q = 8; q < 16; q++) d[q] = 0;
+        }
+    }
     batch_draw(&bulb_batch);
     glDepthMask(GL_TRUE); glDisable(GL_DEPTH_TEST);
 
@@ -470,10 +534,12 @@ void tree_draw(const Frame *f) {
             {  0.27f, -0.74f, 0.17f, 0.19f, {0.08f,0.3f,0.65f}, {0.9f,0.9f,0.95f} },
             { -0.04f, -0.78f, 0.15f, 0.11f, {0.05f,0.42f,0.22f}, {0.95f,0.15f,0.15f} },
         };
+        const float *gb[3] = { th->orn[0], th->orn[3], th->orn[5] }, *gr[3] = { th->garland1, th->garland2, th->orn[0] };
+        bool classic = !strcmp(th->id, "classic");
         for (int i = 0; i < 3; i++) {
             glUniform4f(gl_u(gift_prog, "uRect"), gifts[i].x, gifts[i].y, gifts[i].w, gifts[i].h);
-            glUniform3fv(gl_u(gift_prog, "uBox"), 1, gifts[i].b);
-            glUniform3fv(gl_u(gift_prog, "uRib"), 1, gifts[i].r);
+            glUniform3fv(gl_u(gift_prog, "uBox"), 1, classic ? gifts[i].b : gb[i]);
+            glUniform3fv(gl_u(gift_prog, "uRib"), 1, classic ? gifts[i].r : gr[i]);
             glUniform1f(gl_u(gift_prog, "uSeed"), i * 0.37f);
             glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
@@ -504,6 +570,7 @@ void tree_draw(const Frame *f) {
         glUniform3f(gl_u(star_prog, "uPos"), sx, sy, 0.062f * (1.0f + 0.15f * star_boost));
         glUniform1f(gl_u(star_prog, "uTime"), t);
         glUniform1f(gl_u(star_prog, "uBoost"), star_boost);
+        glUniform3fv(gl_u(star_prog, "uS1"), 1, th->star1); glUniform3fv(gl_u(star_prog, "uS2"), 1, th->star2); glUniform3fv(gl_u(star_prog, "uSG"), 1, th->star_glow);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
@@ -515,7 +582,7 @@ void tree_draw(const Frame *f) {
         glEnable(GL_DEPTH_TEST);
         float *d = batch_push(&orn_batch);
         d[0] = spot_pos[0]; d[1] = spot_pos[1]; d[2] = spot_pos[2]; d[3] = spot_r;
-        d[4] = 0.75f; d[5] = 0.08f; d[6] = 0.1f; d[7] = 1;
+        d[4] = th->photo_glass[0]; d[5] = th->photo_glass[1]; d[6] = th->photo_glass[2]; d[7] = 1;
         d[8] = spot_dir[0]; d[9] = spot_dir[1]; d[10] = spot_dir[2]; d[11] = (float)spot_idx;
         d[12] = 1; d[13] = 0; d[14] = 1; d[15] = 0;
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

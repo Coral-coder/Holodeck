@@ -99,6 +99,11 @@ typedef struct {
     char lights[32];      // auto or pattern id
     float foliage;
     bool star, presents, spotlight;
+    char tree_style[16];  // auto (theme's pick), fir, snowy, neon, matrix, lights
+    int tree_shape;       // 0 slim, 1 classic, 2 full
+    float tree_color[3]; bool tree_color_set;   // custom branch color
+    float ornaments, light_amount;              // 0..1
+    bool garland, prerender;                    // prerender: branches drawn once, tree stands still
     // snow
     float snow_amount, wind;
     bool big_flakes;

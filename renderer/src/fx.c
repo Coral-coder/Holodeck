@@ -354,20 +354,33 @@ static const char *GLYPH_FS =
 static GLuint glyph_prog; static TextTex atlas; static int atlas_px;
 typedef struct { float y, speed, len, seed; } CodeCol;
 static CodeCol cols[CODE_COLS]; static bool code_init_done;
-void code_draw(const Frame *f, int layer, float alpha) {
+// glyph sprites from the code atlas, shared by the falling code and the Matrix tree
+bool glyph_begin(const Frame *f) {
     int px = f->ch / 30; if (px < 12) px = 12;
     if (!glyph_prog) glyph_prog = gl_program(GLYPH_VS, GLYPH_FS, "glyph");
     if (!atlas.tex || atlas_px != px) { text_free(&atlas); atlas = text_render("0123456789ABCDEFZ$#@%&*+=<>:;.|/HOLIDAYX", 2, px); atlas_px = px; }
-    if (!atlas.tex) return;
-    float cell = 2.0f / 30.0f;               // glyph height in world units
-    int ncols = (int)(2.0f * f->aspect / (cell * 0.66f)); if (ncols > CODE_COLS) ncols = CODE_COLS;
-    if (!code_init_done) { for (int i = 0; i < CODE_COLS; i++) { cols[i].y = frange(-1, 2); cols[i].speed = frange(0.25f, 0.8f); cols[i].len = frange(10, 30); cols[i].seed = frand() * 100; } code_init_done = true; }
+    if (!atlas.tex) return false;
     int pad = px / 4; float gw = (float)(atlas.w - 2 * pad) / CODE_GLYPHS;
     float gx0 = (float)pad / atlas.w, gz = gw / atlas.w;
     glUseProgram(glyph_prog); fx_set_ortho(glyph_prog, f->aspect);
     glUniform4f(gl_u(glyph_prog, "uGrid"), gx0, (float)pad / atlas.h * 0.6f, gz, 1.0f - (float)pad / atlas.h * 0.6f);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, atlas.tex); glUniform1i(gl_u(glyph_prog, "uAtlas"), 0);
     glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+    return true;
+}
+void glyph_push(float x, float y, float size, int g, float r, float gr, float b, float a) {
+    float *d = batch_push(&g_sprites); if (!d) { batch_draw(&g_sprites); d = batch_push(&g_sprites); }
+    d[0] = x; d[1] = y; d[2] = size; d[3] = (float)(((g % CODE_GLYPHS) + CODE_GLYPHS) % CODE_GLYPHS);
+    d[4] = r; d[5] = gr; d[6] = b; d[7] = a;
+    for (int q = 8; q < 16; q++) d[q] = 0;
+}
+void glyph_end(void) { batch_draw(&g_sprites); }
+
+void code_draw(const Frame *f, int layer, float alpha) {
+    if (!glyph_begin(f)) return;
+    float cell = 2.0f / 30.0f;               // glyph height in world units
+    int ncols = (int)(2.0f * f->aspect / (cell * 0.66f)); if (ncols > CODE_COLS) ncols = CODE_COLS;
+    if (!code_init_done) { for (int i = 0; i < CODE_COLS; i++) { cols[i].y = frange(-1, 2); cols[i].speed = frange(0.25f, 0.8f); cols[i].len = frange(10, 30); cols[i].seed = frand() * 100; } code_init_done = true; }
     float amount = f->cfg->snow_amount;
     for (int c = 0; c < ncols; c++) {
         CodeCol *cc = &cols[c];
@@ -382,13 +395,10 @@ void code_draw(const Frame *f, int layer, float alpha) {
             float y = (headrow + k) * cell; if (y < -1.05f || y > 1.05f) continue;
             float fade = 1.0f - k / cc->len; fade *= fade;
             int g = (int)(hash11(c * 17.0f + (headrow + k) * 3.1f + floorf(f->t * (k == 0 ? 12.0f : 3.0f) + cc->seed)) * CODE_GLYPHS) % CODE_GLYPHS;
-            float *d = batch_push(&g_sprites); if (!d) { batch_draw(&g_sprites); d = batch_push(&g_sprites); }
             float br = alpha * (front ? 0.55f : 0.85f);
-            d[0] = x; d[1] = y; d[2] = cell * (front ? 1.25f : 1.0f); d[3] = (float)g;
-            if (k == 0) { d[4] = 0.85f; d[5] = 1.0f; d[6] = 0.9f; d[7] = br * 1.3f; }
-            else { d[4] = 0.1f; d[5] = 1.0f; d[6] = 0.35f; d[7] = br * fade * 0.8f; }
-            for (int q = 8; q < 16; q++) d[q] = 0;
+            if (k == 0) glyph_push(x, y, cell * (front ? 1.25f : 1.0f), g, 0.85f, 1.0f, 0.9f, br * 1.3f);
+            else glyph_push(x, y, cell * (front ? 1.25f : 1.0f), g, 0.1f, 1.0f, 0.35f, br * fade * 0.8f);
         }
     }
-    batch_draw(&g_sprites);
+    glyph_end();
 }

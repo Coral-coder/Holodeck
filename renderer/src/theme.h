@@ -14,6 +14,7 @@ typedef struct {
     float santa_tint[3];
     float therm1[3], therm2[3];
     bool needles;
+    const char *tree_style;   // tree style this theme uses when the tree style is left on the theme's pick
 } Theme;
 int theme_count(void);
 const Theme *theme_at(int i);

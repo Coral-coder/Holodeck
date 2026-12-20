@@ -11,7 +11,9 @@ void prof_mark(int id);
 #define MAX_ORN 900
 #define TIERS 7
 
-static const float BASE_Y = -0.62f, TOP_Y = 0.56f, RADIUS = 0.44f;
+static const float BASE_Y = -0.62f, TOP_Y = 0.56f;
+static float RADIUS = 0.44f;            // set by the tree shape (slim, classic, full)
+static int built_shape = -1; static bool built_dense;
 static const float CAM_D = 3.4f, CAM_Y = 0.05f, CAM_TILT = 0.07f;
 
 typedef struct { float x, y, z, h, th, d, u; int strand; float seed; } Bulb;
@@ -32,7 +34,7 @@ static int spot_idx = -1; static float spot_t = -1, spot_next = 14; static bool 
 static int photo_slots[MAX_PHOTOS];
 #define MAX_WIRE 2600
 static float wire[MAX_WIRE][5]; static int nwire;   // x y z h u
-static GLuint grid_prog;
+static GLuint grid_prog, bake_prog;
 
 static float tree_r(float h) {
     float env = RADIUS * powf(1.0f - h, 1.05f);
@@ -45,7 +47,7 @@ static float tree_y(float h) { return BASE_Y + h * (TOP_Y - BASE_Y); }
 static const char *SPRIG_VS =
 "#version 300 es\n"
 "layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2; layout(location=3) in vec4 a3;\n"
-"uniform mat4 uProj; uniform mat4 uView; uniform float uSpin; uniform sampler2D uBulbs; uniform vec3 uAmb; uniform vec3 uLeaf1, uLeaf2;\n"
+"uniform mat4 uProj; uniform mat4 uView; uniform float uSpin; uniform sampler2D uBulbs; uniform vec3 uAmb; uniform vec3 uLeaf1, uLeaf2; uniform vec2 uFrost;\n"
 "out vec2 vUV; out vec3 vCol; out float vFrost; out float vSeed;\n"
 "void main(){\n"
 "  vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c;\n"
@@ -65,11 +67,11 @@ static const char *SPRIG_VS =
 "  float shade = (0.30 + 0.70*(0.5+0.5*zr)) * (0.45 + 0.55*d);\n"
 "  vec3 base = mix(uLeaf1, uLeaf2, a1.z);\n"
 "  vCol = base * shade + L * 0.55 * (0.35 + 0.65*d) * (0.35 + 0.65*(0.5+0.5*zr)) + uAmb * 0.05 * shade;\n"
-"  vFrost = a3.w * (0.4 + 0.6*(0.5+0.5*zr));\n"
+"  vFrost = min(1.0, max(a3.w, uFrost.y) * uFrost.x) * (0.4 + 0.6*(0.5+0.5*zr));\n"
 "}\n";
 static const char *SPRIG_FS =
 "#version 300 es\nprecision highp float;\n"
-"in vec2 vUV; in vec3 vCol; in float vFrost; in float vSeed; out vec4 o;\n"
+"in vec2 vUV; in vec3 vCol; in float vFrost; in float vSeed; out vec4 o; uniform vec2 uFrost;\n"
 "void main(){\n"
 "  float t = vUV.x*0.5+0.5; float y = vUV.y;\n"
 "  float w = 0.95*(1.0 - t*0.75); if (abs(y) > w || t > 0.98) discard;\n"
@@ -79,7 +81,7 @@ static const char *SPRIG_FS =
 "  float a = max(needle * smoothstep(w, w*0.6, abs(y)), stem*0.9);\n"
 "  if (a < 0.35) discard;\n"
 "  vec3 col = vCol * (0.75 + 0.45*t) * (0.85 + 0.3*needle);\n"
-"  float frost = vFrost * smoothstep(0.55, 0.95, t) * step(0.0, y + 0.2);\n"
+"  float fw = clamp(uFrost.x - 1.0, 0.0, 1.0); float frost = vFrost * smoothstep(0.55 - 0.4*fw, 0.95 - 0.25*fw, t) * step(0.0, y + 0.2 + 0.6*fw);\n"
 "  col = mix(col, vec3(0.78, 0.84, 0.92) * (0.5 + 0.5*vFrost), frost*0.75);\n"
 "  o = vec4(col, 1.0);\n"
 "}\n";
@@ -221,6 +223,14 @@ static const char *GROUND_FS =
 "  vec3 col = mix(vec3(0.55, 0.62, 0.75), vec3(0.85, 0.9, 1.0), smoothstep(0.0, h, p.y)) * 0.28 * fade + uLight * 0.15 * fade;\n"
 "  o = vec4(col * m, m * 0.0); }\n";
 
+// pre-rendered branches: color and depth drawn once, then laid back into the scene each frame
+static const char *BAKE_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; out vec4 o; uniform sampler2D uCol; uniform highp sampler2D uDep;\n"
+"void main(){ vec4 c = texture(uCol, vUV); if (c.a < 0.004) discard;\n"
+"  gl_FragDepth = texture(uDep, vUV).r; o = c; }\n";
+static const char *FULL_VS = "#version 300 es\nuniform vec4 uRect; out vec2 vUV; void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); vec2 p = mix(uRect.xy, uRect.zw, c); vUV = p*0.5+0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+
 // ---------------- setup ----------------
 static void add_bulb(float h, float th, float dmul, int strand, float u) {
     if (nbulbs >= MAX_BULBS) return;
@@ -230,10 +240,14 @@ static void add_bulb(float h, float th, float dmul, int strand, float u) {
     b->h = h; b->th = th; b->d = dmul; b->u = u; b->strand = strand; b->seed = frand();
 }
 
-void tree_init(void) {
+// builds the tree's layout for a shape; dense = more light strands (Lights only style)
+static void tree_build(int shape, bool dense) {
+    RADIUS = shape == 0 ? 0.34f : shape == 2 ? 0.53f : 0.44f;
+    built_shape = shape; built_dense = dense;
+    nbulbs = 0; norns = 0; nsprigs = 0; nwire = 0;
     rng_t R = { 12345 };
     // light strands: spirals wound around the tree
-    const int strands = 5; const int per = 58;
+    const int strands = dense ? 8 : 5; const int per = dense ? 47 : 58;
     for (int s = 0; s < strands; s++) {
         float th0 = s * 2 * PI_F / strands;
         for (int i = 0; i < per; i++) {
@@ -242,7 +256,7 @@ void tree_init(void) {
             add_bulb(h, th0 + u * turns * 2 * PI_F + rng_range(&R, -0.05f, 0.05f), rng_range(&R, 0.93f, 1.04f), s, u);
         }
     }
-    for (int i = 0; nbulbs < MAX_BULBS - 10 && i < 110; i++) {
+    for (int i = 0; nbulbs < MAX_BULBS - 10 && i < (dense ? 30 : 110); i++) {
         float h = powf(rng_f(&R), 0.8f) * 0.92f; add_bulb(h, rng_range(&R, 0, 2 * PI_F), rng_range(&R, 0.75f, 1.02f), strands, rng_f(&R));
     }
 
@@ -308,11 +322,15 @@ void tree_init(void) {
         nsprigs++;
     }
     // draw back-to-front-ish is not needed (depth test), but sort by depth d so inner first
-    glGenVertexArrays(1, &sprig_vao); glGenBuffers(1, &sprig_vbo);
-    glBindVertexArray(sprig_vao); glBindBuffer(GL_ARRAY_BUFFER, sprig_vbo);
+    if (!sprig_vao) {
+        glGenVertexArrays(1, &sprig_vao); glGenBuffers(1, &sprig_vbo);
+        glBindVertexArray(sprig_vao); glBindBuffer(GL_ARRAY_BUFFER, sprig_vbo);
+        for (int i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16)); glVertexAttribDivisor(i, 1); }
+        glBindVertexArray(0);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, sprig_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nsprigs * 64, buf, GL_STATIC_DRAW);
-    for (int i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16)); glVertexAttribDivisor(i, 1); }
-    glBindVertexArray(0); free(buf);
+    glBindBuffer(GL_ARRAY_BUFFER, 0); free(buf);
 
     // neon wire outline (used by themes like Cyber): tier rings, ribs and a spiral
     nwire = 0;
@@ -327,8 +345,13 @@ void tree_init(void) {
             wire[nwire][0] = r * cosf(a); wire[nwire][1] = tree_y(h) - 0.03f * (1 - fractf(h * TIERS)); wire[nwire][2] = r * sinf(a); wire[nwire][3] = h; wire[nwire][4] = rib / 14.0f; nwire++; } }
     for (int i = 0; i < 600 && nwire < MAX_WIRE; i++) { float u = i / 600.0f; float h = u * 0.97f; float a = u * 5 * 2 * PI_F; float r = tree_r(h) * 1.06f;
         wire[nwire][0] = r * cosf(a); wire[nwire][1] = tree_y(h); wire[nwire][2] = r * sinf(a); wire[nwire][3] = h; wire[nwire][4] = u; nwire++; }
+}
+
+void tree_init(void) {
+    tree_build(1, false);
     grid_prog = gl_program("#version 300 es\nout vec2 vUV; void main(){ vec2 c = vec2(float((gl_VertexID<<1)&2), float(gl_VertexID&2)); vUV = c; gl_Position = vec4(c*2.0-1.0, 0.0, 1.0); }\n", GRIDBG_FS, "gridbg");
     sprig_prog = gl_program(SPRIG_VS, SPRIG_FS, "sprig");
+    bake_prog = gl_program(FULL_VS, BAKE_FS, "bake");
     orn_prog = gl_program(ORN_VS, ORN_FS, "ornament");
     bulb_prog = gl_program(BULB_VS, BULB_FS, "bulb");
     star_prog = gl_program(STAR_VS, STAR_FS, "star");
@@ -381,13 +404,203 @@ static void pattern_color(int pat, const Bulb *b, int i, float t, float out[3]) 
 
 static int pattern_from_name(const char *n) { for (int i = 0; i < NPAT; i++) if (!strcmp(n, PATTERNS[i])) return i; return -1; }
 
+// ---------------- branches ----------------
+static void sprig_draw(mat4 proj, mat4 view, const float *leaf1, const float *leaf2, const float *frost, int ns) {
+    glUseProgram(sprig_prog);
+    glUniformMatrix4fv(gl_u(sprig_prog, "uProj"), 1, GL_FALSE, proj.m);
+    glUniformMatrix4fv(gl_u(sprig_prog, "uView"), 1, GL_FALSE, view.m);
+    glUniform1f(gl_u(sprig_prog, "uSpin"), spin_angle);
+    glUniform3f(gl_u(sprig_prog, "uAmb"), 0, 0, 0);
+    glUniform3fv(gl_u(sprig_prog, "uLeaf1"), 1, leaf1); glUniform3fv(gl_u(sprig_prog, "uLeaf2"), 1, leaf2);
+    glUniform2f(gl_u(sprig_prog, "uFrost"), frost[0], frost[1]);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bulb_tex); glUniform1i(gl_u(sprig_prog, "uBulbs"), 0);
+    glBindVertexArray(sprig_vao);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ns);
+    glBindVertexArray(0);
+}
+
+// regular ornaments and garland beads (never change), pushed into the ornament batch in view space
+static void orn_push_static(const Config *cfg, const Theme *th, bool st_matrix, float cs, float sn) {
+    for (int i = 0; i < norns; i++) {
+        Orn *o = &orns[i];
+        if (o->type == 1) continue;
+        if (o->type == 0 && o->seed >= cfg->ornaments * (st_matrix ? 0.15f : 1.0f)) continue;
+        if (o->type == 2 && (!cfg->garland || st_matrix)) continue;
+        float x = o->x * cs + o->z * sn, z = -o->x * sn + o->z * cs;
+        float vy = o->y - CAM_Y, vz = z - CAM_D;
+        float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
+        float ox = cosf(o->th) * cs + sinf(o->th) * sn, oz = -cosf(o->th) * sn + sinf(o->th) * cs;
+        float *d = batch_push(&orn_batch); if (!d) break;
+        d[0] = x; d[1] = vy * ct - vz * st; d[2] = vy * st + vz * ct; d[3] = o->r;
+        const float *oc = o->pi == 100 ? th->garland1 : o->pi == 101 ? th->garland2 : o->pi == 102 ? th->photo_glass : th->orn[o->pi % 7];
+        d[4] = oc[0]; d[5] = oc[1]; d[6] = oc[2]; d[7] = (float)o->type;
+        d[8] = ox; d[9] = 0; d[10] = oz; d[11] = (float)o->layer;
+        d[12] = 1.0f; d[13] = o->seed; d[14] = 1; d[15] = 0;
+    }
+}
+static void orn_static_draw(mat4 proj, const Config *cfg, const Theme *th, bool st_matrix, GLuint photos) {
+    glUseProgram(orn_prog);
+    glUniformMatrix4fv(gl_u(orn_prog, "uProj"), 1, GL_FALSE, proj.m);
+    glUniform3f(gl_u(orn_prog, "uAmb"), th->warm[0] * 0.35f, th->warm[1] * 0.35f, th->warm[2] * 0.35f);
+    glUniform1f(gl_u(orn_prog, "uTime"), 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, photos); glUniform1i(gl_u(orn_prog, "uPhotos"), 1);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    orn_push_static(cfg, th, st_matrix, cosf(spin_angle), sinf(spin_angle));
+    batch_draw(&orn_batch);
+    glDisable(GL_BLEND);
+}
+
+// Pre-render: the branches are drawn once into a color and a depth picture, and every frame just lays
+// those back in (one full-screen pass), so lights, ornaments and snow still sit in and behind the branches.
+static GLuint bake_col_tex, bake_dep_tex, bake_col_fbo, bake_dep_fbo, bake_col_rb_depth;
+static int bake_w, bake_h;
+typedef struct { int w, h, samples, ns; float leaf1[3], leaf2[3], frost[2], spin, radius, ornaments; bool garland, matrix; const void *theme; } BakeKey;
+static BakeKey bake_key; static bool bake_valid;
+static int bake_count;
+static void bake_targets(int w, int h) {
+    if (bake_w == w && bake_h == h && bake_col_fbo) return;
+    if (bake_col_fbo) { glDeleteFramebuffers(1, &bake_col_fbo); glDeleteFramebuffers(1, &bake_dep_fbo); glDeleteTextures(1, &bake_col_tex); glDeleteTextures(1, &bake_dep_tex); glDeleteRenderbuffers(1, &bake_col_rb_depth); }
+    glGenTextures(1, &bake_col_tex); glBindTexture(GL_TEXTURE_2D, bake_col_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenRenderbuffers(1, &bake_col_rb_depth); glBindRenderbuffer(GL_RENDERBUFFER, bake_col_rb_depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    glGenFramebuffers(1, &bake_col_fbo); glBindFramebuffer(GL_FRAMEBUFFER, bake_col_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, bake_col_tex, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, bake_col_rb_depth);
+    glGenTextures(1, &bake_dep_tex); glBindTexture(GL_TEXTURE_2D, bake_dep_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &bake_dep_fbo); glBindFramebuffer(GL_FRAMEBUFFER, bake_dep_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, bake_dep_tex, 0);
+    GLenum none = GL_NONE; glDrawBuffers(1, &none); glReadBuffer(GL_NONE);
+    bake_w = w; bake_h = h; bake_valid = false;
+}
+static void bake_draw(const Frame *f, mat4 proj, mat4 view, const float *leaf1, const float *leaf2, const float *frost, int ns, const uint8_t *live_bulbs, bool st_matrix) {
+    const Config *cfg = f->cfg; const Theme *th = theme_active();
+    GLint prev_fbo = 0, samples = 0, vpr[4]; GLfloat cc[4];
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_fbo); glGetIntegerv(GL_SAMPLES, &samples);
+    glGetIntegerv(GL_VIEWPORT, vpr); glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+    int w = f->cw, h = f->ch;
+    BakeKey k; memset(&k, 0, sizeof k);
+    k.w = w; k.h = h; k.samples = samples; k.ns = ns; k.spin = spin_angle; k.radius = RADIUS; k.theme = th;
+    k.ornaments = cfg->ornaments; k.garland = cfg->garland; k.matrix = st_matrix;
+    for (int i = 0; i < 3; i++) { k.leaf1[i] = leaf1[i]; k.leaf2[i] = leaf2[i]; } k.frost[0] = frost[0]; k.frost[1] = frost[1];
+    bake_targets(w, h);
+    if (!bake_valid || memcmp(&k, &bake_key, sizeof k)) {
+        // branches lit by the lights' average glow, since the lights themselves change every frame
+        const float *wc = theme_active()->warm; uint8_t td[512 * 4];
+        for (int i = 0; i < 512; i++) { td[i * 4] = (uint8_t)(wc[0] * 140); td[i * 4 + 1] = (uint8_t)(wc[1] * 140); td[i * 4 + 2] = (uint8_t)(wc[2] * 140); td[i * 4 + 3] = 255; }
+        glBindTexture(GL_TEXTURE_2D, bulb_tex); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 1, GL_RGBA, GL_UNSIGNED_BYTE, td);
+        glViewport(0, 0, w, h); glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+        glClearColor(0, 0, 0, 0);
+        // color, smoothed with multisampling where the scene uses it
+        GLuint ms_fbo = 0, ms_col = 0, ms_dep = 0;
+        if (samples > 0) {
+            glGenFramebuffers(1, &ms_fbo); glBindFramebuffer(GL_FRAMEBUFFER, ms_fbo);
+            glGenRenderbuffers(1, &ms_col); glBindRenderbuffer(GL_RENDERBUFFER, ms_col); glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, ms_col);
+            glGenRenderbuffers(1, &ms_dep); glBindRenderbuffer(GL_RENDERBUFFER, ms_dep); glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, ms_dep);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { glBindFramebuffer(GL_FRAMEBUFFER, bake_col_fbo); samples = 0; }
+        } else glBindFramebuffer(GL_FRAMEBUFFER, bake_col_fbo);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        if (samples > 0) glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        sprig_draw(proj, view, leaf1, leaf2, frost, ns);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        orn_static_draw(proj, cfg, th, st_matrix, f->photo_array);
+        if (samples > 0) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, ms_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, bake_col_fbo);
+            glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
+        if (ms_fbo) { glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &ms_fbo); glDeleteRenderbuffers(1, &ms_col); glDeleteRenderbuffers(1, &ms_dep); }
+        // depth, so lights and ornaments hide behind the branches
+        glBindFramebuffer(GL_FRAMEBUFFER, bake_dep_fbo); glClear(GL_DEPTH_BUFFER_BIT);
+        sprig_draw(proj, view, leaf1, leaf2, frost, ns);
+        orn_static_draw(proj, cfg, th, st_matrix, f->photo_array);
+        glBindTexture(GL_TEXTURE_2D, bulb_tex); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 1, GL_RGBA, GL_UNSIGNED_BYTE, live_bulbs);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo); glViewport(vpr[0], vpr[1], vpr[2], vpr[3]);
+        glClearColor(cc[0], cc[1], cc[2], cc[3]);
+        bake_key = k; bake_valid = true; bake_count++;
+        fprintf(stderr, "tree branches pre-rendered %dx%d (msaa %d), %d so far\n", w, h, samples, bake_count);
+    }
+    glUseProgram(bake_prog);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bake_col_tex); glUniform1i(gl_u(bake_prog, "uCol"), 0);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, bake_dep_tex); glUniform1i(gl_u(bake_prog, "uDep"), 1);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_TRUE);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    // only the part of the screen the tree covers
+    mat4 vpm = mat4_mul(proj, view); float x0 = 1, y0 = 1, x1 = -1, y1 = -1;
+    for (int i = 0; i < 16; i++) { float a = i * 2 * PI_F / 16; for (int e = 0; e < 2; e++) {
+        float rr = e ? RADIUS * 1.25f + 0.06f : 0.06f; float yy = e ? BASE_Y - 0.08f : TOP_Y + 0.08f;
+        vec3 m = mat4_project(vpm, (vec3){ rr * cosf(a), yy, rr * sinf(a) }, NULL);
+        x0 = fminf(x0, m.x); x1 = fmaxf(x1, m.x); y0 = fminf(y0, m.y); y1 = fmaxf(y1, m.y); } }
+    x0 = fmaxf(-1, x0 - 0.02f); y0 = fmaxf(-1, y0 - 0.02f); x1 = fminf(1, x1 + 0.02f); y1 = fminf(1, y1 + 0.02f);
+    glUniform4f(gl_u(bake_prog, "uRect"), x0, y0, x1, y1);
+    glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDepthFunc(GL_LESS); glDisable(GL_BLEND);
+}
+int tree_bake_count(void) { return bake_count; }
+
+// ---------------- Matrix code tree ----------------
+// Columns of falling code wound around the tree's shape, each with a bright head and a fading trail.
+#define MX_COLS 40
+#define MX_ROWS 24
+static void matrix_tree_draw(const Frame *f, mat4 vp, mat4 proj, float t, const Theme *th) {
+    if (!glyph_begin(f)) return;
+    glDisable(GL_DEPTH_TEST);
+    float cs = cosf(spin_angle), sn = sinf(spin_angle);
+    float gh = (TOP_Y - BASE_Y) * 0.97f / MX_ROWS;
+    static const float MX_GREEN[3] = { 0.15f, 1.0f, 0.35f };
+    const float *c0 = MX_GREEN; (void)th;
+    float head[3] = { mixf(c0[0], 1, 0.75f), mixf(c0[1], 1, 0.75f), mixf(c0[2], 1, 0.75f) };
+    for (int j = 0; j < MX_COLS; j++) {
+        float sj = hash11(j * 7.31f);
+        float a = j * 2 * PI_F / MX_COLS + 0.05f * sinf(j * 1.7f);
+        float speed = 0.16f + 0.2f * hash11(j * 3.17f), L = 1.7f;
+        float hh = 1.25f - fmodf(t * speed + sj * L, L);
+        float trail = 0.22f + 0.38f * hash11(j * 5.9f);
+        for (int r = 0; r < MX_ROWS; r++) {
+            float h = (r + 0.5f) / MX_ROWS * 0.97f;
+            float rad = RADIUS * powf(1.0f - h, 1.05f) * 0.92f + 0.004f;
+            // fewer columns where the tree narrows, so the code never piles up
+            int step = (int)ceilf(gh * 0.75f / (rad * 2 * PI_F / MX_COLS)); if (step < 1) step = 1;
+            if (j % step) continue;
+            float px = rad * cosf(a), pz = rad * sinf(a);
+            float z = -px * sn + pz * cs;
+            float facing = clampf(0.5f + 0.5f * z / (rad + 1e-4f), 0, 1);
+            float w; vec3 m = mat4_project(vp, (vec3){ px, tree_y(h), pz }, &w);
+            if (w <= 0.01f) continue;
+            float size = gh * proj.m[5] / w * 0.95f;
+            float d = h - hh;
+            float br = 0.42f, k = 0;
+            bool is_head = d >= 0 && d < gh * 1.2f;
+            if (d >= 0 && d < trail) { k = 1 - d / trail; br += 1.1f * k * k; }
+            float ff = 0.18f + 0.82f * facing * facing;
+            int g = (int)(hash11(j * 31.0f + r * 7.0f + floorf(t * (is_head ? 14.0f : 1.5f + 2.0f * hash11(r * 1.3f + j)) + sj * 10.0f)) * 40.0f);
+            if (is_head) glyph_push(m.x * f->aspect, m.y, size, g, head[0], head[1], head[2], 2.0f * ff);
+            else glyph_push(m.x * f->aspect, m.y, size, g, c0[0], c0[1], c0[2], br * ff);
+        }
+    }
+    glyph_end();
+}
+
 // ---------------- draw ----------------
 void tree_draw(const Frame *f) {
     const Config *cfg = f->cfg;
     float t = f->t;
     const Theme *th = theme_active();
     C9 = th->bulbs; WARM = th->warm; PAL_RAINBOW = th->palette_rainbow;
-    spin_angle += cfg->spin * f->dt;
+    const char *style = strcmp(cfg->tree_style, "auto") ? cfg->tree_style : (th->tree_style ? th->tree_style : "fir");
+    bool st_snowy = !strcmp(style, "snowy"), st_fir = st_snowy || !strcmp(style, "fir");
+    bool st_neon = !strcmp(style, "neon"), st_matrix = !strcmp(style, "matrix"), st_lights = !strcmp(style, "lights");
+    if (cfg->tree_shape != built_shape || st_lights != built_dense) tree_build(cfg->tree_shape, st_lights);
+    bool baked = cfg->prerender && st_fir && cfg->foliage > 0.001f;
+    if (!baked) spin_angle += cfg->spin * f->dt;   // a pre-rendered tree stands still
     if (star_boost > 0) star_boost = fmaxf(0, star_boost - f->dt * 0.8f);
 
     // light pattern
@@ -432,20 +645,19 @@ void tree_draw(const Frame *f) {
     glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     // foliage
-    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
-    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    glUseProgram(sprig_prog);
-    glUniformMatrix4fv(gl_u(sprig_prog, "uProj"), 1, GL_FALSE, proj.m);
-    glUniformMatrix4fv(gl_u(sprig_prog, "uView"), 1, GL_FALSE, view.m);
-    glUniform1f(gl_u(sprig_prog, "uSpin"), spin_angle);
-    glUniform3f(gl_u(sprig_prog, "uAmb"), amb[0], amb[1], amb[2]);
-    glUniform3fv(gl_u(sprig_prog, "uLeaf1"), 1, th->leaf1); glUniform3fv(gl_u(sprig_prog, "uLeaf2"), 1, th->leaf2);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bulb_tex); glUniform1i(gl_u(sprig_prog, "uBulbs"), 0);
-    glBindVertexArray(sprig_vao);
-    int ns = (int)(nsprigs * clampf(cfg->foliage, 0, 1) * th->foliage);
-    if (ns > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ns);
-    glBindVertexArray(0);
-    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    float leaf1[3], leaf2[3], frost[2] = { 1.0f, 0.0f };
+    for (int k = 0; k < 3; k++) { leaf1[k] = th->leaf1[k]; leaf2[k] = th->leaf2[k]; }
+    if (st_snowy) { const float a[3] = { 0.03f, 0.07f, 0.06f }, b[3] = { 0.12f, 0.3f, 0.2f }; for (int k = 0; k < 3; k++) { leaf1[k] = a[k]; leaf2[k] = b[k]; } frost[0] = 2.0f; frost[1] = 0.75f; }
+    if (cfg->tree_color_set) for (int k = 0; k < 3; k++) { leaf1[k] = cfg->tree_color[k] * 0.1f; leaf2[k] = cfg->tree_color[k] * 0.62f; }
+    int ns = st_fir ? (int)(nsprigs * clampf(cfg->foliage, 0, 1)) : 0;
+    if (ns > 0 && baked) bake_draw(f, proj, view, leaf1, leaf2, frost, ns, texdata, st_matrix);
+    else if (ns > 0) {
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+        glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        sprig_draw(proj, view, leaf1, leaf2, frost, ns);
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    }
+    if (st_matrix) matrix_tree_draw(f, vp, proj, t, th);
     prof_mark(2);
 
     // ornaments, garland, photo balls (view space on CPU)
@@ -468,6 +680,9 @@ void tree_draw(const Frame *f) {
     for (int i = 0; i < norns; i++) {
         Orn *o = &orns[i];
         if (o->type == 1 && (o->layer >= MAX_PHOTOS || !(f->photo_used & (1u << o->layer)))) continue;
+        if (o->type != 1 && baked && ns > 0) continue;   // already in the pre-rendered tree
+        if (o->type == 0 && o->seed >= cfg->ornaments * (st_matrix ? 0.15f : 1.0f)) continue;
+        if (o->type == 2 && (!cfg->garland || st_matrix)) continue;
         float x = o->x * cs + o->z * sn, z = -o->x * sn + o->z * cs;   // rotate about Y (matches mat4_rot_y)
         float vy = o->y - CAM_Y, vz = z - CAM_D;
         float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
@@ -501,12 +716,15 @@ void tree_draw(const Frame *f) {
         Bulb *b = &bulbs[i];
         float x = b->x * cs + b->z * sn, z = -b->x * sn + b->z * cs;
         float vy = b->y - CAM_Y, vz = z - CAM_D; float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
+        if (hash11(i * 1.731f) >= cfg->light_amount * (st_matrix ? 0.35f : 1.0f)) continue;
+        float bk = 1.0f, bs = 0.034f;
+        if (!st_fir) { bk = 0.3f + 0.7f * clampf(0.5f + z / (RADIUS * 2.0f), 0, 1); if (st_lights) bs = 0.04f; if (st_matrix) { bs = 0.026f; bk *= 0.7f; } }
         float *d = batch_push(&bulb_batch); if (!d) break;
-        d[0] = x; d[1] = vy * ct - vz * st; d[2] = vy * st + vz * ct; d[3] = 0.034f;
-        d[4] = bulb_rgb[i][0]; d[5] = bulb_rgb[i][1]; d[6] = bulb_rgb[i][2]; d[7] = 1.0f;
+        d[0] = x; d[1] = vy * ct - vz * st; d[2] = vy * st + vz * ct; d[3] = bs;
+        d[4] = bulb_rgb[i][0]; d[5] = bulb_rgb[i][1]; d[6] = bulb_rgb[i][2]; d[7] = bk;
         for (int k = 8; k < 16; k++) d[k] = 0;
     }
-    if (th->wire) {
+    if (st_neon) {
         float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
         for (int i = 0; i < nwire; i++) {
             float x = wire[i][0] * cs + wire[i][2] * sn, z = -wire[i][0] * sn + wire[i][2] * cs;

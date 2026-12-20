@@ -12,6 +12,8 @@ void config_defaults(Config *c) {
     }
     c->aspect = 9.0f / 16.0f; c->brightness = 1.0f; c->edge_fade = 0.05f;
     c->spin = 0.12f; snprintf(c->lights, sizeof c->lights, "auto"); c->foliage = 1.0f;
+    snprintf(c->tree_style, sizeof c->tree_style, "auto"); c->tree_shape = 1; c->tree_color_set = false;
+    c->ornaments = 1.0f; c->light_amount = 1.0f; c->garland = true; c->prerender = true;
     c->star = c->presents = c->spotlight = true;
     c->snow_amount = 0.55f; c->wind = 0.3f; c->big_flakes = true;
     c->santa = true; c->santa_every = 4; c->shooting_stars = true; c->magic_swirl = true;
@@ -80,6 +82,18 @@ bool config_load(Config *c, const char *path) {
         str(t, "lights", c->lights, sizeof c->lights);
         c->foliage = clampf((float)num(t, "foliage", 1), 0, 1);
         c->star = boo(t, "star", true); c->presents = boo(t, "presents", true); c->spotlight = boo(t, "photo_spotlight", true);
+        str(t, "style", c->tree_style, sizeof c->tree_style);
+        { const char *ok[] = { "auto", "fir", "snowy", "neon", "matrix", "lights" }; bool good = false;
+          for (int i = 0; i < 6; i++) if (!strcmp(c->tree_style, ok[i])) good = true;
+          if (!good) snprintf(c->tree_style, sizeof c->tree_style, "auto"); }
+        char sh[16] = "classic"; str(t, "shape", sh, sizeof sh); c->tree_shape = !strcmp(sh, "slim") ? 0 : !strcmp(sh, "full") ? 2 : 1;
+        char col[16] = ""; str(t, "color", col, sizeof col); unsigned rr, gg, bb;
+        c->tree_color_set = col[0] == '#' && strlen(col) == 7 && sscanf(col + 1, "%2x%2x%2x", &rr, &gg, &bb) == 3;
+        if (c->tree_color_set) { c->tree_color[0] = rr / 255.0f; c->tree_color[1] = gg / 255.0f; c->tree_color[2] = bb / 255.0f; }
+        c->ornaments = clampf((float)num(t, "ornaments", 1), 0, 1);
+        c->light_amount = clampf((float)num(t, "light_amount", 1), 0, 1);
+        c->garland = boo(t, "garland", true);
+        char rm[16] = "prerender"; str(t, "render", rm, sizeof rm); c->prerender = strcmp(rm, "live") != 0;
     }
     cJSON *s = cJSON_GetObjectItemCaseSensitive(root, "snow");
     if (cJSON_IsObject(s)) {

@@ -26,7 +26,8 @@ MAX_PHOTOS = 16
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 SCENES = [("tree", "Christmas tree"), ("flakes", "Snowflakes"), ("fireworks", "Fireworks")]
-THEMES = [("classic", "Classic"), ("cyber", "Cyber"), ("frozen", "Frozen"), ("candy", "Candy"), ("gold", "Black & gold"), ("shuffle", "Shuffle")]
+TREE_STYLES = [("auto", "Theme's pick"), ("fir", "Fir"), ("snowy", "Snowy fir"), ("neon", "Neon"), ("matrix", "Matrix code"), ("lights", "Lights only")]
+THEMES = [("classic", "Classic"), ("cyber", "Cyber"), ("frozen", "Frozen"), ("candy", "Candy"), ("gold", "Black & gold"), ("matrix", "Matrix"), ("shuffle", "Shuffle")]
 LIGHTS = ["auto", "warm", "multi", "rainbow", "chase", "candy", "sparkle", "wipe", "burst", "breathe"]
 
 DEFAULTS = {
@@ -38,7 +39,8 @@ DEFAULTS = {
     ],
     "shuffle": False,
     "display": {"corners": None, "rotate": 0, "mirror": False, "aspect": "9:16", "brightness": 1.0, "edge_fade": 0.05, "quality": "auto"},
-    "tree": {"spin": 0.12, "lights": "auto", "foliage": 1.0, "star": True, "presents": True, "photo_spotlight": True},
+    "tree": {"spin": 0.12, "lights": "auto", "foliage": 1.0, "star": True, "presents": True, "photo_spotlight": True,
+             "style": "auto", "shape": "classic", "color": "", "ornaments": 1.0, "light_amount": 1.0, "garland": True, "render": "prerender"},
     "snow": {"amount": 0.55, "wind": 0.3, "big_flakes": True},
     "extras": {"santa": True, "santa_every_min": 4, "shooting_stars": True, "magic_swirl": True},
     "greeting": {"show": True, "text": "Merry Christmas", "position": "bottom"},
@@ -342,6 +344,21 @@ def clean_config(c):
         c["theme"] = "classic"
     if c["tree"].get("lights") not in LIGHTS:
         c["tree"]["lights"] = "auto"
+    tr = c["tree"]
+    if tr.get("style") not in dict(TREE_STYLES):
+        tr["style"] = "auto"
+    if tr.get("shape") not in ("slim", "classic", "full"):
+        tr["shape"] = "classic"
+    if not (isinstance(tr.get("color"), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", tr["color"])):
+        tr["color"] = ""
+    for k in ("ornaments", "light_amount", "foliage"):
+        try:
+            tr[k] = max(0.0, min(1.0, float(tr.get(k, 1.0))))
+        except (TypeError, ValueError):
+            tr[k] = 1.0
+    tr["garland"] = bool(tr.get("garland", True))
+    if tr.get("render") not in ("prerender", "live"):
+        tr["render"] = "prerender"
     return c
 
 
@@ -462,7 +479,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(HTTPStatus.UNAUTHORIZED, {"error": "not paired"})
         if u.path == "/api/state":
             return self.send(200, {"config": load_config(), "status": status(), "videos": list_media("video"),
-                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "themes": THEMES, "max_photos": MAX_PHOTOS,
+                                   "photos": list_media("photo"), "scenes": SCENES, "lights": LIGHTS, "themes": THEMES, "tree_styles": TREE_STYLES, "max_photos": MAX_PHOTOS,
                                    "hotspot": hotspot_active(), "version": installed_version(), "update": UPDATE_STATE})
         m = re.match(r"^/media/photos/([^/]+)$", u.path)
         if m:

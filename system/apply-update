@@ -1,5 +1,6 @@
 #!/bin/bash
-# Installs a Holodeck update tarball (checked by the control page against the release checksum).
+# Installs a Holodeck update bundle (checked by the control page against the release checksum).
+# Keeps the previous files and puts them back if the new show can't start.
 set -euo pipefail
 TAR="$1"; TAG="$2"
 [[ "$TAR" == /var/lib/holodeck/update/* && -f "$TAR" ]] || { echo "bad path"; exit 2; }
@@ -12,10 +13,27 @@ while IFS= read -r line; do
   case "$name" in usr/bin/holodeck|usr/share/holodeck|usr/share/holodeck/*|usr/lib/holodeck|usr/lib/holodeck/*|etc/systemd/system/holodeck.service|etc/systemd/system/holodeck-web.service|usr/|usr/bin/|usr/share/|usr/lib/|etc/|etc/systemd/|etc/systemd/system/) ;;
     *) echo "unexpected file $name"; exit 3;; esac
 done < <(tar -tvzf "$TAR" | awk '{print substr($1,1,1) " " $NF}')
+BACK=/var/lib/holodeck/update/rollback.tar.gz
+tar -C / -czf "$BACK" usr/bin/holodeck usr/share/holodeck usr/lib/holodeck etc/systemd/system/holodeck.service etc/systemd/system/holodeck-web.service
+OLD=$(cat /usr/share/holodeck/VERSION 2>/dev/null || echo unknown)
+rollback() {
+  echo "update $TAG failed ($1), going back to $OLD"
+  tar -xzf "$BACK" -C / --no-same-owner --no-overwrite-dir
+  systemctl daemon-reload
+  systemctl restart holodeck.service || true
+  exit 4
+}
 tar -xzf "$TAR" -C / --no-same-owner --no-overwrite-dir
-echo "$TAG" > /usr/share/holodeck/VERSION
 chmod 755 /usr/bin/holodeck /usr/lib/holodeck/apply-update /usr/lib/holodeck/holodeck_web.py
+if ldd /usr/bin/holodeck | grep -q "not found"; then rollback "missing libraries"; fi
+python3 -m py_compile /usr/lib/holodeck/holodeck_web.py || rollback "control page does not compile"
+echo "$TAG" > /usr/share/holodeck/VERSION
 rm -f "$TAR"
 systemctl daemon-reload
 systemctl restart holodeck.service
+sleep 8
+# the show keeps running unless it crashed; with no projector attached it restarts in a loop, so judge by the log
+if journalctl -u holodeck.service --since "-9s" --no-pager 2>/dev/null | grep -qE "shader .* failed|link .* failed|error while loading shared libraries|Segmentation fault|core-dump"; then
+  rollback "show crashed after update"
+fi
 systemctl --no-block restart holodeck-web.service

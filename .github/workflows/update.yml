@@ -1,0 +1,48 @@
+name: Fast update release
+# Builds just the self-update bundle natively on arm64 in a few minutes and publishes it.
+# The full flashable image is built after it by the "Build Pi image" workflow and added to the same release.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag, like v1.1.1"
+        required: true
+permissions:
+  contents: write
+  actions: write
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends git ca-certificates build-essential pkg-config libsdl2-dev libsdl2-ttf-dev libcjson-dev libqrencode-dev libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev libgles-dev libegl-dev python3 curl gh
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          V="${{ inputs.release }}"
+          make -C renderer CFLAGS="-O2 -mcpu=cortex-a72 -DHOLODECK_VERSION=\\\"$V\\\""
+          python3 -m py_compile web/holodeck_web.py
+          R=$PWD/stage; mkdir -p $R/usr/bin $R/usr/share/holodeck/fonts $R/usr/share/holodeck/sprites $R/usr/share/holodeck/web $R/usr/lib/holodeck $R/etc/systemd/system out
+          install -m 755 renderer/holodeck $R/usr/bin/holodeck
+          install -m 644 assets/fonts/* $R/usr/share/holodeck/fonts/
+          install -m 644 assets/sprites/* $R/usr/share/holodeck/sprites/
+          install -m 644 web/index.html web/pair.html web/icon.svg $R/usr/share/holodeck/web/
+          install -m 755 web/holodeck_web.py system/apply-update $R/usr/lib/holodeck/
+          install -m 644 system/holodeck.service system/holodeck-web.service $R/etc/systemd/system/
+          echo "$V" > $R/usr/share/holodeck/VERSION
+          tar -C $R -czf out/holodeck-update.tar.gz usr/bin/holodeck usr/share/holodeck usr/lib/holodeck etc/systemd/system/holodeck.service etc/systemd/system/holodeck-web.service
+          (cd out && sha256sum holodeck-update.tar.gz > holodeck-update.tar.gz.sha256)
+          tar -tzvf out/holodeck-update.tar.gz | head -40
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git config --global --add safe.directory "$PWD"
+          TAG="${{ inputs.release }}"
+          gh release create "$TAG" out/holodeck-update.tar.gz out/holodeck-update.tar.gz.sha256 --title "Holodeck $TAG" \
+            --notes "For Raspberry Pi 4 and Pi 5. Running Holodecks install this on their own. The flashable image is added to this release once it finishes building." --target "$GITHUB_SHA"
+          gh workflow run image.yml --ref "$GITHUB_REF_NAME" -f release="$TAG"

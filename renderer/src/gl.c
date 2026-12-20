@@ -93,8 +93,8 @@ void batch_init(Batch *b, int cap) {
 void batch_draw(Batch *b) {
     if (b->count <= 0) return;
     glBindVertexArray(b->vao); glBindBuffer(GL_ARRAY_BUFFER, b->vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)b->cap * 64, NULL, GL_DYNAMIC_DRAW); // orphan
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)b->count * 64, b->data);
+    // upload just what this draw uses; the driver streams it without reallocating the whole buffer
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)b->count * 64, b->data, GL_STREAM_DRAW);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, b->count);
     glBindVertexArray(0);
     b->count = 0;

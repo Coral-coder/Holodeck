@@ -93,6 +93,7 @@ typedef struct {
     float aspect;         // content w/h
     float brightness;
     float edge_fade;
+    int quality;          // 0 auto, 1 best (fixed), 2 fast (fixed)
     // tree
     float spin;
     char lights[32];      // auto or pattern id

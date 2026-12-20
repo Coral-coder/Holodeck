@@ -4,8 +4,9 @@
 #include "fx.h"
 #include "theme.h"
 void aurora_draw(const Frame *f, float gain);
+void prof_mark(int id);
 
-#define MAX_SPRIGS 7000
+#define MAX_SPRIGS 5200
 #define MAX_BULBS 420
 #define MAX_ORN 900
 #define TIERS 7
@@ -53,6 +54,7 @@ static const char *SPRIG_VS =
 "  float cs = cos(uSpin), sn = sin(uSpin);\n"
 "  vec2 outw = normalize(p.xz + 1e-4); vec2 rot = vec2(outw.x*cs + outw.y*sn, -outw.x*sn + outw.y*cs);\n"
 "  zr = rot.y;\n"
+"  if (zr < -0.42 && d < 0.97) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vUV = c; vCol = vec3(0); vFrost = 0.0; return; }\n"
 "  vec2 dir = normalize(vec2(rot.x, -0.45 - 0.5*(1.0-abs(rot.x)) ) );\n"
 "  float j = (seed - 0.5) * 0.9; dir = mat2(cos(j), sin(j), -sin(j), cos(j)) * dir;\n"
 "  vec2 nrm = vec2(-dir.y, dir.x);\n"
@@ -290,7 +292,7 @@ void tree_init(void) {
         float s = fractf(h * TIERS);
         float x = r * cosf(th), z = r * sinf(th), y = tree_y(h) - 0.035f * d * (1 - s);
         float *v = buf + nsprigs * 16;
-        float size = (0.022f + 0.02f * rng_f(&R)) * (1.0f - 0.45f * h);
+        float size = (0.024f + 0.021f * rng_f(&R)) * (1.0f - 0.45f * h);
         v[0] = x; v[1] = y; v[2] = z; v[3] = size;
         v[4] = rng_f(&R); v[5] = d; v[6] = rng_f(&R) * 0.8f + 0.2f * (1 - h); v[7] = 0;
         // nearest three bulbs
@@ -444,6 +446,7 @@ void tree_draw(const Frame *f) {
     if (ns > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ns);
     glBindVertexArray(0);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    prof_mark(2);
 
     // ornaments, garland, photo balls (view space on CPU)
     float cs = cosf(spin_angle), sn = sinf(spin_angle);

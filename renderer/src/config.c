@@ -72,6 +72,7 @@ bool config_load(Config *c, const char *path) {
         int aw = 9, ah = 16; if (sscanf(asp, "%d:%d", &aw, &ah) == 2 && aw > 0 && ah > 0) c->aspect = (float)aw / (float)ah;
         c->brightness = clampf((float)num(d, "brightness", 1.0), 0.05f, 1.0f);
         c->edge_fade = clampf((float)num(d, "edge_fade", 0.05), 0.0f, 0.3f);
+        char q[16] = "auto"; str(d, "quality", q, sizeof q); c->quality = !strcmp(q, "best") ? 1 : !strcmp(q, "fast") ? 2 : 0;
     }
     cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "tree");
     if (cJSON_IsObject(t)) {

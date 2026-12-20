@@ -18,6 +18,8 @@ CTL = ("127.0.0.1", 47100)
 REPO = os.environ.get("HOLODECK_REPO", "Coral-coder/holodeck")
 UPDATE_DIR = os.path.join(DATA, "update")
 UPDATE_STATE = {"checked": 0, "latest": None, "state": "idle", "error": None}
+UPDATE_CACHE = {"etag": None, "release": None}
+UPDATE_EVERY = 60
 MAX_VIDEO = 1024 * 1024 * 1024
 MAX_PHOTO = 12 * 1024 * 1024
 MAX_PHOTOS = 16
@@ -35,7 +37,7 @@ DEFAULTS = {
         {"type": "scene", "scene": "fireworks", "seconds": 90, "enabled": True},
     ],
     "shuffle": False,
-    "display": {"corners": None, "rotate": 0, "mirror": False, "aspect": "9:16", "brightness": 1.0, "edge_fade": 0.05},
+    "display": {"corners": None, "rotate": 0, "mirror": False, "aspect": "9:16", "brightness": 1.0, "edge_fade": 0.05, "quality": "auto"},
     "tree": {"spin": 0.12, "lights": "auto", "foliage": 1.0, "star": True, "presents": True, "photo_spotlight": True},
     "snow": {"amount": 0.55, "wind": 0.3, "big_flakes": True},
     "extras": {"santa": True, "santa_every_min": 4, "shooting_stars": True, "magic_swirl": True},
@@ -151,12 +153,30 @@ def http_get(url, dest=None, limit=200 * 1024 * 1024):
         return got
 
 
+def latest_release():
+    import urllib.request, urllib.error
+    req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % REPO,
+                                 headers={"User-Agent": "holodeck-updater", "Accept": "application/vnd.github+json"})
+    if UPDATE_CACHE["etag"] and UPDATE_CACHE["release"]:
+        req.add_header("If-None-Match", UPDATE_CACHE["etag"])
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            rel = json.loads(r.read(2 * 1024 * 1024))
+            UPDATE_CACHE["etag"] = r.headers.get("ETag")
+            UPDATE_CACHE["release"] = rel
+            return rel
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and UPDATE_CACHE["release"]:
+            return UPDATE_CACHE["release"]
+        raise
+
+
 def check_update(install=True):
     """Pull the newest release of the Holodeck repo and install it if it is newer."""
     import hashlib
     UPDATE_STATE.update(checked=time.time(), error=None, state="checking")
     try:
-        rel = json.loads(http_get("https://api.github.com/repos/%s/releases/latest" % REPO))
+        rel = latest_release()
         tag = rel.get("tag_name", "")
         UPDATE_STATE["latest"] = tag
         cur = installed_version()
@@ -194,12 +214,12 @@ def check_update(install=True):
 
 
 def update_loop():
-    time.sleep(180)
+    time.sleep(20)
     while True:
         cfg = load_config()
-        if cfg.get("auto_update", True):
+        if cfg.get("auto_update", True) and UPDATE_STATE["state"] not in ("downloading", "installing"):
             check_update(install=True)
-        time.sleep(6 * 3600)
+        time.sleep(UPDATE_EVERY)
 
 
 def wifi_scan():
@@ -313,6 +333,8 @@ def clean_config(c):
     else:
         d["corners"] = [[max(-0.5, min(1.5, float(p[0]))), max(-0.5, min(1.5, float(p[1])))] for p in cs]
     d["rotate"] = int(d.get("rotate", 0)) // 90 % 4 * 90
+    if d.get("quality") not in ("auto", "best", "fast"):
+        d["quality"] = "auto"
     if d.get("aspect") not in ("9:16", "2:3", "3:4", "1:1", "4:3", "16:9"):
         d["aspect"] = "9:16"
     c["greeting"]["text"] = str(c["greeting"].get("text", ""))[:60]
@@ -372,7 +394,7 @@ def status():
         return {"live": False}
 
 
-CMD_RE = re.compile(r"^(next|prev|santa|setup on|setup off|grid on|grid off|preview_end|reload|play \d{1,3}|mount (0|90|180|270) [01]|corners( -?\d+(\.\d+)?){8})$")
+CMD_RE = re.compile(r"^(next|prev|santa|setup on|setup off|grid on|grid off|preview_end|reload|profile on|profile off|play \d{1,3}|mount (0|90|180|270) [01]|corners( -?\d+(\.\d+)?){8})$")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

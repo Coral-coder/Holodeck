@@ -51,6 +51,33 @@ static float fps_avg = 60;
 static bool hot; static float temp_c; static float hot_timer, cool_timer, temp_t = 99;
 static RT still_rt; static bool still_ready, still_capture;
 static GLuint prog_therm;
+// per-pass timing (profiling mode waits for the GPU after each pass, so it is only on when asked)
+#define NPROF 10
+static const char *PROF_NAMES[NPROF] = { "clear", "snow_back", "foliage", "tree_rest", "fx_front", "resolve", "bloom", "composite", "warp", "present" };
+// render quality ladder: drops when the Pi can't keep up, climbs back when it can
+#define NLEVELS 6
+static const float LV_SCALE[NLEVELS] = { 1.0f, 0.85f, 0.72f, 0.72f, 0.6f, 0.5f };
+static const int LV_MSAA[NLEVELS] = { 4, 4, 4, 0, 0, 0 };
+static int q_level, msaa_max, refresh_hz = 60; static bool q_dirty;
+static float q_win_t, q_cool = 0, q_cool_len = 30, q_settle = 3; static int q_win_frames, q_up_streak;
+static char board_model[96] = "";
+static bool prof_on; static double prof_acc[NPROF], prof_avg[NPROF]; static int prof_frames; static Uint64 prof_last;
+void prof_mark(int id) {
+    if (!prof_on || id < 0 || id >= NPROF) return;
+    glFinish();
+    Uint64 now = SDL_GetPerformanceCounter();
+    prof_acc[id] += (now - prof_last) * 1000.0 / SDL_GetPerformanceFrequency();
+    prof_last = now;
+}
+static void prof_frame_start(void) { if (prof_on) { glFinish(); prof_last = SDL_GetPerformanceCounter(); } }
+static void prof_frame_end(void) {
+    if (!prof_on) return;
+    if (++prof_frames >= 20) {
+        for (int i = 0; i < NPROF; i++) { prof_avg[i] = prof_acc[i] / prof_frames; prof_acc[i] = 0; }
+        prof_frames = 0;
+        fprintf(stderr, "profile ms:"); for (int i = 0; i < NPROF; i++) fprintf(stderr, " %s=%.2f", PROF_NAMES[i], prof_avg[i]); fprintf(stderr, "\n");
+    }
+}
 
 static void on_sig(int s) { if (s == SIGHUP) reload_flag = 1; else quit_flag = 1; }
 
@@ -375,20 +402,45 @@ static void handle_ctl(char *msg) {
     else if (!strcmp(msg, "prev")) request_item(next_index(cur, -1));
     else if (!strncmp(msg, "play ", 5)) { int i = atoi(msg + 5); if (i >= 0 && i < cfg.count) request_item(i); }
     else if (!strcmp(msg, "santa")) santa_trigger();
+    else if (!strcmp(msg, "profile on")) { prof_on = true; memset(prof_acc, 0, sizeof prof_acc); prof_frames = 0; }
+    else if (!strcmp(msg, "profile off")) { prof_on = false; memset(prof_avg, 0, sizeof prof_avg); }
 }
 static void poll_ctl(void) {
     if (ctl_fd < 0) return;
     char buf[512];
     for (;;) { ssize_t n = recv(ctl_fd, buf, sizeof buf - 1, 0); if (n <= 0) break; buf[n] = 0; handle_ctl(buf); }
 }
+static void set_level(int lv, const char *why) {
+    if (lv < 0) lv = 0; if (lv >= NLEVELS) lv = NLEVELS - 1;
+    if (lv == q_level && !q_dirty) return;
+    fprintf(stderr, "quality level %d -> %d (%s)\n", q_level, lv, why);
+    q_level = lv; q_dirty = true; q_settle = 3; q_win_t = 0; q_win_frames = 0;
+}
+static void quality_update(float dt, bool hot_now) {
+    if (cfg.quality == 1) { set_level(0, "best"); return; }
+    if (cfg.quality == 2) { set_level(4, "fast"); return; }
+    if (q_settle > 0) { q_settle -= dt; return; }
+    q_cool -= dt; q_win_t += dt; q_win_frames++;
+    if (q_win_t < 2.0f) return;
+    float fps = q_win_frames / q_win_t; q_win_t = 0; q_win_frames = 0;
+    float target = (float)(hot_now ? refresh_hz / 2 : refresh_hz);
+    if (fps < target * 0.85f && q_level < NLEVELS - 1) {
+        set_level(q_level + 1, "slow");
+        q_cool = q_cool_len; q_cool_len = fminf(q_cool_len * 2, 600); q_up_streak = 0;
+    } else if (fps >= target * 0.97f && q_level > 0 && q_cool <= 0) {
+        if (++q_up_streak >= 4) { set_level(q_level - 1, "headroom"); q_up_streak = 0; }
+    } else q_up_streak = 0;
+}
 static void write_status(void) {
     char tmp[600], fin[600]; snprintf(tmp, sizeof tmp, "%s/status.json.tmp", run_dir); snprintf(fin, sizeof fin, "%s/status.json", run_dir);
     FILE *f = fopen(tmp, "w"); if (!f) return;
     const char *nm = cur >= 0 && cur < cfg.count ? cfg.items[cur].name : "";
     char esc[260]; int k = 0; for (const char *c = nm; *c && k < 250; c++) { if (*c == '"' || *c == '\\') esc[k++] = '\\'; esc[k++] = *c; } esc[k] = 0;
-    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"setup\":%s,\"hot\":%s,\"temp\":%.1f,\"time\":%ld}\n",
+    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"setup\":%s,\"hot\":%s,\"temp\":%.1f,\"model\":\"%s\",\"quality\":%d,\"scale\":%.2f,\"msaa\":%d,\"refresh\":%d,\"prof\":[%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f],\"profiling\":%s,\"time\":%ld}\n",
             HOLODECK_VERSION, cur, esc, cur >= 0 && cur < cfg.count && cfg.items[cur].type == ITEM_VIDEO ? "video" : "scene", fps_avg, out_w, out_h, scene_rt.w, scene_rt.h,
-            ip_str, photo_count, setup_on ? "true" : "false", hot ? "true" : "false", temp_c, (long)time(NULL));
+            ip_str, photo_count, setup_on ? "true" : "false", hot ? "true" : "false", temp_c, board_model, q_level, LV_SCALE[q_level], msaa_samples, refresh_hz,
+            prof_avg[0], prof_avg[1], prof_avg[2], prof_avg[3], prof_avg[4], prof_avg[5], prof_avg[6], prof_avg[7], prof_avg[8], prof_avg[9],
+            prof_on ? "true" : "false", (long)time(NULL));
     fclose(f); rename(tmp, fin);
 }
 
@@ -473,10 +525,23 @@ int main(int argc, char **argv) {
     SDL_GL_SetSwapInterval(shot ? 0 : 1);
     SDL_ShowCursor(SDL_DISABLE);
     SDL_GL_GetDrawableSize(win, &out_w, &out_h);
+    if (!windowed && !getenv("HOLODECK_NATIVE") && (out_w > 1920 || out_h > 1080)) {
+        // a 4K output costs the Pi four times the pixels for no visible gain on a wall; run the display at 1080p
+        int di = SDL_GetWindowDisplayIndex(win), best = -1, best_hz = 0;
+        for (int i = 0; i < SDL_GetNumDisplayModes(di); i++) { SDL_DisplayMode m; if (SDL_GetDisplayMode(di, i, &m) != 0) continue;
+            if (m.w == 1920 && m.h == 1080 && m.refresh_rate <= 61 && m.refresh_rate > best_hz) { best = i; best_hz = m.refresh_rate; } }
+        if (best >= 0) { SDL_DisplayMode m; SDL_GetDisplayMode(di, best, &m);
+            if (SDL_SetWindowDisplayMode(win, &m) == 0 && SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN) == 0) SDL_GL_GetDrawableSize(win, &out_w, &out_h); }
+        fprintf(stderr, "output now %dx%d\n", out_w, out_h);
+    }
+    { SDL_DisplayMode dm; if (SDL_GetWindowDisplayMode(win, &dm) == 0 && dm.refresh_rate >= 24) refresh_hz = dm.refresh_rate > 60 ? 60 : dm.refresh_rate; }
+    { FILE *mf = fopen("/proc/device-tree/model", "r"); if (mf) { size_t n = fread(board_model, 1, sizeof board_model - 1, mf); board_model[n] = 0; fclose(mf);
+        for (char *c = board_model; *c; c++) if (*c == '"' || *c == '\\' || (unsigned char)*c < 32) *c = ' '; } }
     fprintf(stderr, "holodeck %s: output %dx%d, GL %s, %s\n", HOLODECK_VERSION, out_w, out_h, glGetString(GL_VERSION), glGetString(GL_RENDERER));
 
-    GLint maxs = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxs); msaa_samples = maxs >= 4 ? 4 : 0;
+    GLint maxs = 0; glGetIntegerv(GL_MAX_SAMPLES, &maxs); msaa_samples = maxs >= 4 ? 4 : 0; msaa_max = msaa_samples;
     if (getenv("HOLODECK_NO_MSAA")) msaa_samples = 0;
+    if (getenv("HOLODECK_PROFILE")) prof_on = true;
     glGenVertexArrays(1, &g_empty_vao);
     text_init();
     prog_bright = gl_program(FULL_VS, BRIGHT_FS, "bright");
@@ -533,6 +598,7 @@ int main(int argc, char **argv) {
         last = nowc; if (dt > 0.1f) dt = 0.1f;
         t += dt; frames++;
         if (dt > 0) fps_avg = fps_avg * 0.97f + (1.0f / dt) * 0.03f;
+        if (!shot && !prof_on) quality_update(dt, hot);
         if ((ip_t += dt) > 5) { ip_t = 0; update_ip(); build_qr(); build_wifi_qr(); }
         if ((status_t += dt) > 2) { status_t = 0; write_status(); }
         update_heat(dt);
@@ -543,9 +609,11 @@ int main(int argc, char **argv) {
         float lh = hypotf(raw[3][0] - raw[0][0], raw[3][1] - raw[0][1]), rh = hypotf(raw[2][0] - raw[1][0], raw[2][1] - raw[1][1]);
         float lw = hypotf(raw[1][0] - raw[0][0], raw[1][1] - raw[0][1]), bw = hypotf(raw[2][0] - raw[3][0], raw[2][1] - raw[3][1]);
         float ch = fmaxf(lh, rh), chw = fmaxf(lw, bw) / cfg.aspect; if (chw > ch) ch = chw;
-        ch = clampf(ch, 360, 2160);
+        ch = clampf(ch, 360, 1080) * LV_SCALE[q_level];
+        if (ch < 300) ch = 300;
         int cw = ((int)(ch * cfg.aspect)) & ~3, chh = ((int)ch) & ~3;
-        if (!scene_rt.w || abs(chh - scene_rt.h) > scene_rt.h / 12) ensure_targets(cw, chh);
+        if (q_dirty) { q_dirty = false; msaa_samples = msaa_max ? LV_MSAA[q_level] : 0; rt_destroy(&scene_rt); still_ready = false; }
+        if (!scene_rt.w || abs(chh - scene_rt.h) > scene_rt.h / 16) ensure_targets(cw, chh);
 
         // playlist timing and fades
         if (fade_dir > 0) fade = fminf(1, fade + dt / 0.8f);
@@ -564,7 +632,9 @@ int main(int argc, char **argv) {
         // ---- scene ----
         if (msaa_samples > 0) glBindFramebuffer(GL_FRAMEBUFFER, msaa_fbo); else rt_bind(&scene_rt);
         glViewport(0, 0, scene_rt.w, scene_rt.h);
+        prof_frame_start();
         glClearColor(0, 0, 0, 1); glClearDepthf(1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        prof_mark(0);
         snow_update(&fr, cfg.snow_amount, cfg.wind);
         sparks_update(dt);
         bool showing_video = false;
@@ -576,6 +646,7 @@ int main(int argc, char **argv) {
         if (cur_scene != 3) {
             snow_draw(&fr, 0, 1);
             if (cur_scene != 2) sky_update(&fr);
+            prof_mark(1);
             if (cur_scene == 0 && hot && still_ready && still_rt.w == scene_rt.w && still_rt.h == scene_rt.h) {
                 glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
                 tex_draw(&fr, still_rt.tex, 0, 0, 2 * fr.aspect, 2, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0);
@@ -599,6 +670,7 @@ int main(int argc, char **argv) {
                 glViewport(0, 0, scene_rt.w, scene_rt.h);
                 still_capture = false; still_ready = true;
             }
+            prof_mark(3);
             if (cur_scene != 2 && !hot) { santa_update(&fr); santa_draw(&fr); }
             sparks_draw(&fr);
             snow_draw(&fr, 1, 1);
@@ -608,12 +680,14 @@ int main(int argc, char **argv) {
             glEnable(GL_BLEND); snow_draw(&fr, 0, 0.9f); sparks_draw(&fr); snow_draw(&fr, 1, 0.9f);
         }
         glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
+        prof_mark(4);
         if (msaa_samples > 0) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, msaa_fbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scene_rt.fbo);
             glBlitFramebuffer(0, 0, scene_rt.w, scene_rt.h, 0, 0, scene_rt.w, scene_rt.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }
 
+        prof_mark(5);
         // ---- bloom ----
         glUseProgram(prog_bright); rt_bind(&b1a); glViewport(0, 0, b1a.w, b1a.h);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, scene_rt.tex); glUniform1i(gl_u(prog_bright, "uTex"), 0);
@@ -630,6 +704,7 @@ int main(int argc, char **argv) {
             rt_bind(&b2b); glBindTexture(GL_TEXTURE_2D, b2a.tex); glUniform2f(gl_u(prog_blur, "uDir"), 1.0f / b2a.w, 0); gl_fullscreen();
         }
 
+        prof_mark(6);
         // ---- composite ----
         rt_bind(&comp_rt); glViewport(0, 0, comp_rt.w, comp_rt.h);
         glUseProgram(prog_comp);
@@ -652,6 +727,7 @@ int main(int argc, char **argv) {
         }
         glDisable(GL_BLEND);
 
+        prof_mark(7);
         // ---- keystone warp to the projector ----
         glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, out_w, out_h);
         glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
@@ -673,7 +749,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "wrote %s at t=%.1f\n", shot, t);
             break;
         }
+        prof_mark(8);
         SDL_GL_SwapWindow(win);
+        prof_mark(9); prof_frame_end();
     }
     if (video) video_close(video);
     SDL_GL_DeleteContext(gc); SDL_DestroyWindow(win); SDL_Quit();

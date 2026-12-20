@@ -96,7 +96,8 @@ nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
   <div class="row"><label>Turned</label><div class="chips" id="rotChips"></div></div>
   <div class="row"><label>Mirror</label><label class="sw"><input type="checkbox" id="ksMirror"><span></span></label></div>
   <div class="row"><label>Picture shape</label><select data-k="display.aspect"><option>9:16</option><option>2:3</option><option>3:4</option><option>1:1</option><option>4:3</option><option>16:9</option></select></div>
-  <div class="row"><label>Soft edges</label><input type="range" min="0" max="0.25" step="0.005" data-k="display.edge_fade"></div></div>
+  <div class="row"><label>Soft edges</label><input type="range" min="0" max="0.25" step="0.005" data-k="display.edge_fade"></div>
+  <div class="row"><label>Render quality</label><select data-k="display.quality"><option value="auto">Auto</option><option value="best">Best</option><option value="fast">Fast</option></select></div></div>
 </section>
 
 <section id="t-settings">
@@ -122,7 +123,9 @@ nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
   <div class="row"><label>Update automatically</label><label class="sw"><input type="checkbox" data-k="auto_update"><span></span></label></div>
   <div class="btns"><button onclick="api('/api/update',{method:'POST',body:'{}'}).then(()=>toast('Checking for updates'))">Check now</button></div></div>
  <div class="card"><h2>System</h2><div class="sub" id="sysInfo"></div>
-  <div class="btns" style="margin-top:10px"><button onclick="sys('restart')">Restart show</button><button onclick="sys('reboot')">Reboot</button><button onclick="sys('poweroff')">Shut down</button></div></div>
+  <div class="sub" id="profInfo" style="margin-top:8px"></div>
+  <div class="btns" style="margin-top:10px"><button id="profBtn" onclick="cmd(S.status.profiling?'profile off':'profile on');S.status.profiling=!S.status.profiling;renderShow()">Render timings</button>
+  <button onclick="sys('restart')">Restart show</button><button onclick="sys('reboot')">Reboot</button><button onclick="sys('poweroff')">Shut down</button></div></div>
 </section>
 </main>
 
@@ -157,6 +160,9 @@ function renderShow(){const st=S.status;$('#dot').classList.toggle('on',!!st.liv
   const tc=$('#themeChips');tc.innerHTML='';for(const [id,nm] of (S.themes||[])){const b=document.createElement('button');b.className='chip'+((S.config.theme||'classic')==id?' on':'');b.textContent=nm;b.onclick=()=>{S.config.theme=id;save();renderShow()};tc.append(b)}
   $('#sysInfo').textContent=`Holodeck ${S.version||''}`+(st.live?` · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:'');
   $('#wifiCard').hidden=!S.hotspot;
+  const QL=['full','high','medium','medium, no smoothing','low','lowest'];
+  $('#profInfo').textContent=st.live?`${st.model||'Pi'} · ${Math.round(st.fps||0)} fps at ${st.refresh||60} Hz · render ${st.content?st.content.join('×'):''} (${QL[st.quality]||''})`+(st.profiling&&st.prof?' · ms per frame: '+['clear','snow','branches','tree','effects','smooth','glow','mix','keystone','show'].map((n,i)=>n+' '+(st.prof[i]||0).toFixed(1)).join(', '):''):'';
+  $('#profBtn').textContent=st.profiling?'Stop render timings':'Render timings';
   const u=S.update||{};$('#updInfo').textContent={current:'Up to date',available:'Update ready: '+u.latest,downloading:'Downloading '+(u.latest||''),installing:'Installing '+(u.latest||''),installed:'Updated to '+(u.latest||''),checking:'Checking…',error:'Last check failed: '+(u.error||'')}[u.state]||'Checks for updates every 6 hours'}
 function toggleQR(){cmd(S.status.setup?'setup off':'setup on');S.status.setup=!S.status.setup;renderShow()}
 function label(it){if(it.type=='video')return '🎬 '+it.file;const s=S.scenes.find(x=>x[0]==it.scene);return (it.scene=='tree'?'🎄 ':it.scene=='fireworks'?'🎆 ':'❄️ ')+(s?s[1]:it.scene)}

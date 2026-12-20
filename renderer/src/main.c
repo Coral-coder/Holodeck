@@ -46,6 +46,10 @@ static char ip_str[64] = ""; static char token[128] = "";
 static GLuint qr_tex; static int qr_size; static char qr_url[256];
 static TextTex txt_title, txt_scan, txt_url; static char txt_url_cached[256];
 static float fps_avg = 60;
+// heat: switch the tree to a still picture while the Pi runs hot
+static bool hot; static float temp_c; static float hot_timer, cool_timer, temp_t = 99;
+static RT still_rt; static bool still_ready, still_capture;
+static GLuint prog_therm;
 
 static void on_sig(int s) { if (s == SIGHUP) reload_flag = 1; else quit_flag = 1; }
 
@@ -85,6 +89,24 @@ static const char *GRID_FS =
 "  vec3 col = vec3(0.25, 0.5, 0.35) * line * 0.7 + vec3(1.0) * border + vec3(1.0, 0.85, 0.3) * cross + vec3(0.4, 0.7, 1.0) * circ * 0.8;\n"
 "  col = mix(col, vec3(1.0, 0.2 + 0.1*sin(uTime*4.0), 0.25), corner * 0.8);\n"
 "  o = vec4(col, 1.0); }\n";
+static const char *THERM_FS =
+"#version 300 es\nprecision highp float; in vec2 vUV; out vec4 o; uniform vec2 uSize; uniform float uTime;\n"
+"float sdBox(vec2 p, vec2 b, float r){ vec2 d = abs(p) - b + r; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r; }\n"
+"void main(){ float s = uSize.y * 0.045; vec2 c = vec2(uSize.x - s*1.4, s*1.5); vec2 p = (vUV*uSize - c) / s;\n"
+"  if (abs(p.x) > 1.2 || abs(p.y) > 1.6) { o = vec4(0); return; }\n"
+"  float tube = sdBox(p - vec2(0.0, 0.35), vec2(0.18, 0.75), 0.18); float bulb = length(p - vec2(0.0, -0.75)) - 0.34;\n"
+"  float body = min(tube, bulb); float aa = 0.06;\n"
+"  float inner = min(sdBox(p - vec2(0.0, 0.2), vec2(0.09, 0.62), 0.09), length(p - vec2(0.0, -0.75)) - 0.24);\n"
+"  float stripe = step(0.5, fract((p.y + p.x*0.6)*2.2 - uTime*0.4));\n"
+"  vec3 glass = vec3(0.95);\n"
+"  vec3 fill = mix(vec3(0.85, 0.08, 0.12), vec3(1.0), stripe * step(-0.4, p.y));\n"
+"  float pulse = 0.7 + 0.3*sin(uTime*2.0);\n"
+"  float a = 1.0 - smoothstep(-aa, aa, body); float f = 1.0 - smoothstep(-aa, aa, inner);\n"
+"  vec3 col = mix(glass*0.25, fill*pulse, f);\n"
+"  float flake = 0.0; vec2 q = p - vec2(0.62, 1.05); float r = length(q); float ang = atan(q.y, q.x); float arm = abs(sin(ang*3.0));\n"
+"  flake = (1.0 - smoothstep(0.0, 0.05, abs(arm*r) - 0.0)) * step(r, 0.26) * 0.8;\n"
+"  col += vec3(0.75, 0.88, 1.0) * flake; a = max(a, flake);\n"
+"  o = vec4(col * a * 0.65, a * 0.65); }\n";
 static const char *VIDEO_FS =
 "#version 300 es\nprecision highp float; in vec2 vUV; out vec4 o; uniform sampler2D uY, uU, uV; uniform vec4 uMap; uniform float uHD;\n"
 "void main(){ vec2 uv = (vUV - uMap.xy) / uMap.zw; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { o = vec4(0,0,0,1); return; }\n"
@@ -203,6 +225,23 @@ static void build_qr(void) {
     if (qr_tex) { glDeleteTextures(1, &qr_tex); qr_tex = 0; }
     if (!url[0]) return;
     qr_tex = make_qr(url);
+}
+
+static void update_heat(float dt) {
+    temp_t += dt;
+    if (temp_t >= 2.0f) {
+        temp_t = 0;
+        const char *fake = getenv("HOLODECK_FAKE_TEMP");
+        FILE *f = fopen(fake ? fake : "/sys/class/thermal/thermal_zone0/temp", "r");
+        if (f) { long mc = 0; if (fscanf(f, "%ld", &mc) == 1) temp_c = mc / 1000.0f; fclose(f); }
+    }
+    if (!hot) {
+        hot_timer = temp_c >= 80.0f ? hot_timer + dt : 0;
+        if (hot_timer > 6.0f) { hot = true; cool_timer = 0; still_capture = true; fprintf(stderr, "running hot (%.0f C): still tree\n", temp_c); }
+    } else {
+        cool_timer = temp_c < 70.0f ? cool_timer + dt : 0;
+        if (cool_timer > 60.0f) { hot = false; still_ready = false; fprintf(stderr, "cooled down (%.0f C): live tree\n", temp_c); }
+    }
 }
 
 // ---------- keystone ----------
@@ -345,9 +384,9 @@ static void write_status(void) {
     FILE *f = fopen(tmp, "w"); if (!f) return;
     const char *nm = cur >= 0 && cur < cfg.count ? cfg.items[cur].name : "";
     char esc[260]; int k = 0; for (const char *c = nm; *c && k < 250; c++) { if (*c == '"' || *c == '\\') esc[k++] = '\\'; esc[k++] = *c; } esc[k] = 0;
-    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"setup\":%s,\"time\":%ld}\n",
+    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"setup\":%s,\"hot\":%s,\"temp\":%.1f,\"time\":%ld}\n",
             HOLODECK_VERSION, cur, esc, cur >= 0 && cur < cfg.count && cfg.items[cur].type == ITEM_VIDEO ? "video" : "scene", fps_avg, out_w, out_h, scene_rt.w, scene_rt.h,
-            ip_str, photo_count, setup_on ? "true" : "false", (long)time(NULL));
+            ip_str, photo_count, setup_on ? "true" : "false", hot ? "true" : "false", temp_c, (long)time(NULL));
     fclose(f); rename(tmp, fin);
 }
 
@@ -444,6 +483,7 @@ int main(int argc, char **argv) {
     prog_warp = gl_program(FULL_VS, WARP_FS, "warp");
     prog_grid = gl_program(FULL_VS, GRID_FS, "grid");
     prog_video = gl_program(FULL_VS, VIDEO_FS, "video");
+    prog_therm = gl_program(FULL_VS, THERM_FS, "therm");
     (void)prog_qr;
     fx_init(); tree_init(); flakes_init(); fireworks_init();
     video_audio_init();
@@ -493,6 +533,8 @@ int main(int argc, char **argv) {
         if (dt > 0) fps_avg = fps_avg * 0.97f + (1.0f / dt) * 0.03f;
         if ((ip_t += dt) > 5) { ip_t = 0; update_ip(); build_qr(); build_wifi_qr(); }
         if ((status_t += dt) > 2) { status_t = 0; write_status(); }
+        update_heat(dt);
+        if (!shot) { static bool was_hot; if (hot != was_hot) { SDL_GL_SetSwapInterval(hot ? 2 : 1); was_hot = hot; } }
 
         // corners and content size
         float raw[4][2]; current_corners_raw(raw);
@@ -531,10 +573,30 @@ int main(int argc, char **argv) {
         if (cur_scene != 3) {
             snow_draw(&fr, 0, 1);
             if (cur_scene != 2) sky_update(&fr);
-            if (cur_scene == 0) tree_draw(&fr);
+            if (cur_scene == 0 && hot && still_ready && still_rt.w == scene_rt.w && still_rt.h == scene_rt.h) {
+                glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+                tex_draw(&fr, still_rt.tex, 0, 0, 2 * fr.aspect, 2, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0);
+            } else if (cur_scene == 0 && hot) {
+                // render the tree once on its own and keep it as the still picture
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                tree_draw(&fr);
+                still_capture = true;
+            }
+            else if (cur_scene == 0) tree_draw(&fr);
             else if (cur_scene == 1) flakes_draw(&fr);
             else fireworks_draw(&fr);
-            if (cur_scene != 2) { santa_update(&fr); santa_draw(&fr); }
+            if (cur_scene == 0 && hot && still_capture) {
+                // snapshot the tree (before snow, sparks and Santa) into the still picture
+                glDisable(GL_BLEND);
+                if (still_rt.w != scene_rt.w || still_rt.h != scene_rt.h) { rt_destroy(&still_rt); rt_create(&still_rt, scene_rt.w, scene_rt.h, false, true); }
+                if (msaa_samples > 0) glBindFramebuffer(GL_READ_FRAMEBUFFER, msaa_fbo); else glBindFramebuffer(GL_READ_FRAMEBUFFER, scene_rt.fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, still_rt.fbo);
+                glBlitFramebuffer(0, 0, scene_rt.w, scene_rt.h, 0, 0, scene_rt.w, scene_rt.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                if (msaa_samples > 0) glBindFramebuffer(GL_FRAMEBUFFER, msaa_fbo); else rt_bind(&scene_rt);
+                glViewport(0, 0, scene_rt.w, scene_rt.h);
+                still_capture = false; still_ready = true;
+            }
+            if (cur_scene != 2 && !hot) { santa_update(&fr); santa_draw(&fr); }
             sparks_draw(&fr);
             snow_draw(&fr, 1, 1);
             if (cur_scene == 0 && cfg.greet) greet_draw(&fr, cfg.greet_text, cfg.greet_top, 0.6f + 0.4f * smooth01(item_t / 3.0f));
@@ -576,6 +638,14 @@ int main(int argc, char **argv) {
         glUniform2f(gl_u(prog_comp, "uSize"), (float)comp_rt.w, (float)comp_rt.h);
         gl_fullscreen(); glActiveTexture(GL_TEXTURE0);
         if (setup_on || grid_on) draw_setup(&fr, setup_on);
+        if (hot && !setup_on && !grid_on) {
+            rt_bind(&comp_rt); glViewport(0, 0, comp_rt.w, comp_rt.h);
+            glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            glUseProgram(prog_therm);
+            glUniform2f(gl_u(prog_therm, "uSize"), (float)comp_rt.w, (float)comp_rt.h);
+            glUniform1f(gl_u(prog_therm, "uTime"), t);
+            gl_fullscreen();
+        }
         glDisable(GL_BLEND);
 
         // ---- keystone warp to the projector ----

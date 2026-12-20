@@ -150,7 +150,7 @@ function bindInputs(){for(const el of $$('[data-k]')){const k=el.dataset.k,v=get
 
 function renderShow(){const st=S.status;$('#dot').classList.toggle('on',!!st.live);$('#live').textContent=st.live?'live':'show not running';
   const it=S.config.playlist[st.item];$('#nowName').textContent=it?label(it):'—';
-  $('#nowSub').textContent=st.live?`${st.out?st.out[0]+'×'+st.out[1]:''} · ${Math.round(st.fps||0)} fps · ${st.photos||0} photo ornaments`:'';
+  $('#nowSub').textContent=st.live?`${st.out?st.out[0]+'×'+st.out[1]:''} · ${Math.round(st.fps||0)} fps · ${st.photos||0} photo ornaments`+(st.temp?` · ${Math.round(st.temp)}°C`:'')+(st.hot?' · running hot, tree is a still picture':''):'';
   $('#qrBtn').textContent=st.setup?'Hide QR':'Show QR';
   const lc=$('#lightChips');lc.innerHTML='';for(const l of S.lights){const b=document.createElement('button');b.className='chip'+(S.config.tree.lights==l?' on':'');b.textContent=LIGHT_NAMES[l]||l;b.onclick=()=>{S.config.tree.lights=l;save();renderShow()};lc.append(b)}
   $('#sysInfo').textContent=`Holodeck ${S.version||''}`+(st.live?` · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:'');

@@ -10,6 +10,10 @@ on:
 permissions:
   contents: write
   actions: write
+# a repeat dispatch for the same version waits for the first, then finds it already published
+concurrency:
+  group: update-${{ inputs.release }}
+  cancel-in-progress: false
 jobs:
   bundle:
     runs-on: ubuntu-24.04-arm
@@ -42,7 +46,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           git config --global --add safe.directory "$PWD"
-          TAG="${{ inputs.release }}"
-          gh release create "$TAG" out/holodeck-update.tar.gz out/holodeck-update.tar.gz.sha256 --title "Holodeck $TAG" \
-            --notes "For Raspberry Pi 4 and Pi 5. Running Holodecks install this on their own. The flashable image is added to this release once it finishes building." --target "$GITHUB_SHA"
-          gh workflow run image.yml --ref "$GITHUB_REF_NAME" -f release="$TAG"
+          .github/scripts/publish-update.sh "${{ inputs.release }}"

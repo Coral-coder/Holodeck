@@ -10,6 +10,10 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+# a repeat build for the same version waits for the first instead of racing it
+concurrency:
+  group: image-${{ inputs.release || github.ref }}
+  cancel-in-progress: false
 jobs:
   renderer-check:
     runs-on: ubuntu-24.04
@@ -49,5 +53,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ inputs.release }}"; [ -z "$TAG" ] && TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 out/holodeck-update.tar.gz out/holodeck-update.tar.gz.sha256 --title "Holodeck $TAG" --notes "For Raspberry Pi 4 and Pi 5. Flash holodeck.img.xz with Raspberry Pi Imager. Holodecks already running pick this up on their own. Not yet tested on hardware." --target "$GITHUB_SHA" || \
-          gh release upload "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --clobber
+          if gh api "repos/${{ github.repository }}/releases/tags/$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 out/holodeck-update.tar.gz out/holodeck-update.tar.gz.sha256 --title "Holodeck $TAG" --notes "For Raspberry Pi 4 and Pi 5. Flash holodeck.img.xz with Raspberry Pi Imager. Holodecks already running pick this up on their own. Not yet tested on hardware." --target "$GITHUB_SHA" -R "${{ github.repository }}"
+          fi

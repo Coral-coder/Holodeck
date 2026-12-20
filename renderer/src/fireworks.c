@@ -53,8 +53,8 @@ static void burst(const Frame *f, Rocket *r) {
             sparks_emit(r->x, r->y, cosf(a) * s, sinf(a) * s, frange(1.0f, 2.2f), 0.009f, 1, 0.95f, 0.85f, 1.3f, 0.2f, 6); } break;
     default: // palm with colored stars at tips
         for (int arm = 0; arm < 8; arm++) { float a = arm * 2 * PI_F / 8 + frange(-0.1f, 0.1f);
-            for (int i = 0; i < 18; i++) { float s = 0.12f + 0.3f * i / 18.0f;
-                sparks_emit(r->x, r->y, cosf(a) * s, sinf(a) * s + 0.06f, frange(1.6f, 2.4f), 0.008f, i > 14 ? c2r : 1.0f, i > 14 ? c2g : 0.8f, i > 14 ? c2b : 0.45f, 1.0f, 0.28f, i > 14 ? 2 : 0); } }
+            for (int i = 0; i < 40; i++) { float s = 0.1f + 0.32f * i / 40.0f + frange(-0.01f, 0.01f);
+                sparks_emit(r->x, r->y, cosf(a) * s, sinf(a) * s + 0.06f, frange(1.6f, 2.4f), 0.008f, i > 33 ? c2r : 1.0f, i > 33 ? c2g : 0.8f, i > 33 ? c2b : 0.45f, 1.0f, 0.28f, i > 33 ? 2 : 0); } }
         break;
     }
 }

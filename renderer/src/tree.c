@@ -28,7 +28,7 @@ static Batch orn_batch, bulb_batch;
 static float spin_angle;
 static float star_boost;
 static float swirl_t = -1, swirl_next = 20;
-static int spot_idx = -1; static float spot_t = -1, spot_next = 14;
+static int spot_idx = -1; static float spot_t = -1, spot_next = 14; static bool spot_entered = true;
 static int photo_slots[MAX_PHOTOS];
 #define MAX_WIRE 2600
 static float wire[MAX_WIRE][5]; static int nwire;   // x y z h u
@@ -340,7 +340,7 @@ void tree_init(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 }
 
-void tree_enter(void) { swirl_next = 0; }
+void tree_enter(void) { swirl_next = 0; spot_entered = true; }
 
 // ---------------- light shows ----------------
 static const char *PATTERNS[] = { "warm", "multi", "rainbow", "chase", "candy", "sparkle", "wipe", "burst", "breathe" };
@@ -450,12 +450,14 @@ void tree_draw(const Frame *f) {
 
     // ornaments, garland, photo balls (view space on CPU)
     float cs = cosf(spin_angle), sn = sinf(spin_angle);
-    // photo spotlight scheduling
-    int nphoto = f->photo_count < MAX_PHOTOS ? f->photo_count : MAX_PHOTOS;
-    if (cfg->spotlight && nphoto > 0) {
-        if (spot_t < 0 && t > spot_next) { spot_idx = (spot_idx + 1) % nphoto; spot_t = t; }
-        if (spot_t >= 0 && t - spot_t > 9.0f) { spot_t = -1; spot_next = t + 16.0f; }
-    } else spot_t = -1;
+    // photo pop-in: each photo comes forward once, the first time it is on the tree, then stays put
+    if (spot_entered) { spot_entered = false; spot_t = -1; spot_next = t + 6.0f; }
+    if (cfg->spotlight && f->photo_new && !f->covered) {
+        if (spot_t < 0 && t > spot_next) {
+            for (int i = 0; i < MAX_PHOTOS; i++) if (f->photo_new & (1u << i)) { spot_idx = i; spot_t = t; photo_popped(i); break; }
+        }
+    }
+    if (spot_t >= 0 && (t - spot_t > 9.0f || !(f->photo_used & (1u << spot_idx)))) { spot_t = -1; spot_next = t + 4.0f; }
     glUseProgram(orn_prog);
     glUniformMatrix4fv(gl_u(orn_prog, "uProj"), 1, GL_FALSE, proj.m);
     glUniform3f(gl_u(orn_prog, "uAmb"), amb[0], amb[1], amb[2]);
@@ -465,7 +467,7 @@ void tree_draw(const Frame *f) {
     float spot_pos[3] = { 0 }, spot_r = 0, spot_dir[3] = { 0, 0, 1 }; bool spot_draw = false;
     for (int i = 0; i < norns; i++) {
         Orn *o = &orns[i];
-        if (o->type == 1 && o->layer >= nphoto) continue;
+        if (o->type == 1 && (o->layer >= MAX_PHOTOS || !(f->photo_used & (1u << o->layer)))) continue;
         float x = o->x * cs + o->z * sn, z = -o->x * sn + o->z * cs;   // rotate about Y (matches mat4_rot_y)
         float vy = o->y - CAM_Y, vz = z - CAM_D;
         float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);

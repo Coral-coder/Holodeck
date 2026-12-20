@@ -123,8 +123,14 @@ typedef struct {
     float aspect;
     const Config *cfg;
     int photo_count;
-    GLuint photo_array;    // GL_TEXTURE_2D_ARRAY
+    GLuint photo_array;    // GL_TEXTURE_2D_ARRAY, layer = ornament slot
+    uint32_t photo_used;   // slots holding a photo
+    uint32_t photo_new;    // slots whose photo has not had its one-time pop-in yet
+    bool covered;          // setup/grid screen or heat still is over the show: hold new pop-ins
 } Frame;
+
+// photo ornament slots (main.c): a photo keeps its slot, and pops in only once, ever
+void photo_popped(int slot);
 
 // scenes
 void tree_init(void);

@@ -152,6 +152,21 @@ static bool file_exists(const char *p) { struct stat st; return stat(p, &st) == 
 
 // ---------- photos ----------
 static int cmpstr(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+// Each photo keeps a fixed ornament slot and a "popped" flag, saved in photo_slots.txt,
+// so adding or removing photos never moves the others and each pops in only once, ever.
+static char slot_name[MAX_PHOTOS][256]; static bool slot_popped[MAX_PHOTOS];
+static uint32_t photo_used, photo_new;
+static void slots_path(char *p, size_t n) { snprintf(p, n, "%s/photo_slots.txt", data_dir); }
+static void slots_save(void) {
+    char p[600], tmp[620]; slots_path(p, sizeof p); snprintf(tmp, sizeof tmp, "%s.tmp", p);
+    FILE *f = fopen(tmp, "w"); if (!f) return;
+    for (int i = 0; i < MAX_PHOTOS; i++) if (slot_name[i][0]) fprintf(f, "%d %d %s\n", i, slot_popped[i] ? 1 : 0, slot_name[i]);
+    if (fclose(f) == 0) rename(tmp, p); else unlink(tmp);
+}
+void photo_popped(int slot) {
+    if (slot < 0 || slot >= MAX_PHOTOS || slot_popped[slot]) return;
+    slot_popped[slot] = true; photo_new &= ~(1u << slot); slots_save();
+}
 static void load_photos(void) {
     char dir[600]; snprintf(dir, sizeof dir, "%s/media/photos", data_dir);
     char *names[64]; int n = 0;
@@ -159,16 +174,43 @@ static void load_photos(void) {
     if (d) { struct dirent *e; while ((e = readdir(d)) && n < 64) {
         const char *x = strrchr(e->d_name, '.'); if (!x || e->d_name[0] == '.') continue;
         if (strcasecmp(x, ".jpg") && strcasecmp(x, ".jpeg") && strcasecmp(x, ".png")) continue;
+        if (strlen(e->d_name) >= sizeof slot_name[0]) continue;
         names[n++] = strdup(e->d_name); } closedir(d); }
     qsort(names, n, sizeof(char *), cmpstr);
-    int layers = n < 1 ? 1 : (n > MAX_PHOTOS ? MAX_PHOTOS : n);
+    // read the saved slots; with no file yet (first run after an update), photos already
+    // on the tree count as having popped, so nothing re-pops
+    char sp[600]; slots_path(sp, sizeof sp);
+    bool had_file = false;
+    memset(slot_name, 0, sizeof slot_name); memset(slot_popped, 0, sizeof slot_popped);
+    FILE *sf = fopen(sp, "r");
+    if (sf) { had_file = true; char line[400];
+        while (fgets(line, sizeof line, sf)) { int i, pp, off = 0;
+            if (sscanf(line, "%d %d %n", &i, &pp, &off) < 2 || i < 0 || i >= MAX_PHOTOS || !off) continue;
+            char *nm = line + off; nm[strcspn(nm, "\r\n")] = 0;
+            if (!nm[0] || strlen(nm) >= sizeof slot_name[0]) continue;
+            snprintf(slot_name[i], sizeof slot_name[i], "%s", nm); slot_popped[i] = pp != 0; }
+        fclose(sf); }
+    // drop slots whose photo is gone
+    for (int i = 0; i < MAX_PHOTOS; i++) if (slot_name[i][0]) {
+        bool found = false; for (int k = 0; k < n; k++) if (!strcmp(names[k], slot_name[i])) { found = true; break; }
+        if (!found) { slot_name[i][0] = 0; slot_popped[i] = false; } }
+    // new photos take the lowest free slot
+    for (int k = 0; k < n; k++) {
+        bool have = false; for (int i = 0; i < MAX_PHOTOS; i++) if (!strcmp(slot_name[i], names[k])) { have = true; break; }
+        if (have) continue;
+        for (int i = 0; i < MAX_PHOTOS; i++) if (!slot_name[i][0]) {
+            snprintf(slot_name[i], sizeof slot_name[i], "%s", names[k]); slot_popped[i] = !had_file; break; }
+    }
+    int layers = 1;
+    for (int i = 0; i < MAX_PHOTOS; i++) if (slot_name[i][0]) layers = i + 1;
     if (photo_array) glDeleteTextures(1, &photo_array);
     glGenTextures(1, &photo_array); glBindTexture(GL_TEXTURE_2D_ARRAY, photo_array);
     glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 512, 512, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     uint8_t *buf = malloc(512 * 512 * 4);
-    photo_count = 0;
-    for (int i = 0; i < n && photo_count < MAX_PHOTOS; i++) {
-        char p[900]; snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+    photo_count = 0; photo_used = 0; photo_new = 0;
+    for (int slot = 0; slot < MAX_PHOTOS; slot++) {
+        if (!slot_name[slot][0]) continue;
+        char p[900]; snprintf(p, sizeof p, "%s/%s", dir, slot_name[slot]);
         int w, h, c; stbi_set_flip_vertically_on_load(0);
         uint8_t *px = stbi_load(p, &w, &h, &c, 4);
         if (!px) continue;
@@ -186,11 +228,12 @@ static void load_photos(void) {
             for (int k = 0; k < 4; k++) buf[((size_t)y * 512 + x) * 4 + k] = (uint8_t)(acc[k] / cnt);
         }
         stbi_image_free(px);
-        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, photo_count, 512, 512, 1, GL_RGBA, GL_UNSIGNED_BYTE, buf);
-        photo_count++;
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, slot, 512, 512, 1, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+        photo_count++; photo_used |= 1u << slot; if (!slot_popped[slot]) photo_new |= 1u << slot;
     }
     free(buf);
     for (int i = 0; i < n; i++) free(names[i]);
+    slots_save();
     glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -436,9 +479,9 @@ static void write_status(void) {
     FILE *f = fopen(tmp, "w"); if (!f) return;
     const char *nm = cur >= 0 && cur < cfg.count ? cfg.items[cur].name : "";
     char esc[260]; int k = 0; for (const char *c = nm; *c && k < 250; c++) { if (*c == '"' || *c == '\\') esc[k++] = '\\'; esc[k++] = *c; } esc[k] = 0;
-    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"setup\":%s,\"hot\":%s,\"temp\":%.1f,\"model\":\"%s\",\"quality\":%d,\"scale\":%.2f,\"msaa\":%d,\"refresh\":%d,\"prof\":[%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f],\"profiling\":%s,\"time\":%ld}\n",
+    fprintf(f, "{\"version\":\"%s\",\"item\":%d,\"name\":\"%s\",\"type\":\"%s\",\"fps\":%.1f,\"out\":[%d,%d],\"content\":[%d,%d],\"ip\":\"%s\",\"photos\":%d,\"photos_pending\":%d,\"setup\":%s,\"hot\":%s,\"temp\":%.1f,\"model\":\"%s\",\"quality\":%d,\"scale\":%.2f,\"msaa\":%d,\"refresh\":%d,\"prof\":[%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f],\"profiling\":%s,\"time\":%ld}\n",
             HOLODECK_VERSION, cur, esc, cur >= 0 && cur < cfg.count && cfg.items[cur].type == ITEM_VIDEO ? "video" : "scene", fps_avg, out_w, out_h, scene_rt.w, scene_rt.h,
-            ip_str, photo_count, setup_on ? "true" : "false", hot ? "true" : "false", temp_c, board_model, q_level, LV_SCALE[q_level], msaa_samples, refresh_hz,
+            ip_str, photo_count, __builtin_popcount(photo_new), setup_on ? "true" : "false", hot ? "true" : "false", temp_c, board_model, q_level, LV_SCALE[q_level], msaa_samples, refresh_hz,
             prof_avg[0], prof_avg[1], prof_avg[2], prof_avg[3], prof_avg[4], prof_avg[5], prof_avg[6], prof_avg[7], prof_avg[8], prof_avg[9],
             prof_on ? "true" : "false", (long)time(NULL));
     fclose(f); rename(tmp, fin);
@@ -627,7 +670,7 @@ int main(int argc, char **argv) {
         { static const Theme *last_theme; theme_resolve(cfg.theme, false); if (theme_active() != last_theme) { last_theme = theme_active(); still_ready = false; } }
         Frame fr = { 0 };
         fr.t = t; fr.dt = dt; fr.cw = scene_rt.w; fr.ch = scene_rt.h; fr.aspect = (float)scene_rt.w / (float)scene_rt.h; fr.cfg = &cfg;
-        fr.photo_count = photo_count; fr.photo_array = photo_array;
+        fr.photo_count = photo_count; fr.photo_array = photo_array; fr.photo_used = photo_used; fr.photo_new = photo_new; fr.covered = setup_on || grid_on || hot;
 
         // ---- scene ----
         if (msaa_samples > 0) glBindFramebuffer(GL_FRAMEBUFFER, msaa_fbo); else rt_bind(&scene_rt);

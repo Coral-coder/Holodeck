@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#08100c"><meta name="apple-mobile-web-app-capable" content="yes">
+<title>Holodeck</title><link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon.svg">
+<style>
+:root{--bg:#070b09;--card:#111a15;--line:#22322a;--txt:#f3efe7;--dim:#9fb0a6;--red:#d0213a;--gold:#f2c14e;--green:#2f9a58}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:radial-gradient(ellipse at 50% -20%,#16301f 0%,var(--bg) 60%) fixed;color:var(--txt);font:15px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif;padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:10px;padding:calc(12px + env(safe-area-inset-top)) 16px 6px}
+header h1{font:italic 600 26px Georgia,serif;color:var(--gold);margin:0;flex:1}
+.dot{width:10px;height:10px;border-radius:50%;background:#555}.dot.on{background:#3ddc84;box-shadow:0 0 8px #3ddc84}
+main{max-width:640px;margin:0 auto;padding:4px 12px}
+section{display:none}section.act{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin:10px 0}
+.card h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;font-weight:600}
+.row{display:flex;align-items:center;gap:10px;margin:8px 0;min-height:36px}.row>label{flex:1}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{background:#1c2a22;color:var(--txt);border:1px solid #2d4136;border-radius:12px;padding:10px 14px;font-size:15px;font-weight:600;cursor:pointer}
+button.pri{background:var(--red);border-color:var(--red)}button.gold{background:var(--gold);color:#241a05;border-color:var(--gold)}
+button.sm{padding:6px 10px;font-size:13px;border-radius:9px}button:active{transform:scale(.97)}
+button.big{flex:1;padding:14px}
+input[type=range]{flex:1.4;accent-color:var(--gold)}
+input[type=text],input[type=number],select{background:#0b120e;color:var(--txt);border:1px solid #2d4136;border-radius:10px;padding:8px 10px;font-size:15px}
+input[type=number]{width:74px}
+.sw{position:relative;width:48px;height:28px;flex:none}.sw input{opacity:0;width:0;height:0}
+.sw span{position:absolute;inset:0;background:#2a3a31;border-radius:20px;transition:.2s}
+.sw span:before{content:"";position:absolute;width:22px;height:22px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.sw input:checked+span{background:var(--green)}.sw input:checked+span:before{transform:translateX(20px)}
+.now{font-size:22px;font-weight:700}.sub{color:var(--dim);font-size:13px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{padding:7px 12px;border-radius:20px;background:#17241d;border:1px solid #2d4136;font-size:14px}
+.chip.on{background:var(--gold);color:#241a05;border-color:var(--gold)}
+.item{display:flex;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}
+.item .nm{flex:1;min-width:0}.item .nm b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item.cur .nm b{color:var(--gold)}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.ph{position:relative;aspect-ratio:1;border-radius:50%;overflow:hidden;border:3px solid var(--gold);background:#222}
+.ph img{width:100%;height:100%;object-fit:cover}.ph button{position:absolute;top:2px;right:2px;padding:2px 7px;border-radius:50%;font-size:12px;background:#000a}
+.bar{height:8px;border-radius:4px;background:#1b2820;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;width:0;background:var(--gold)}
+#ks{width:100%;touch-action:none;border-radius:12px;background:#000;display:block}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#0a120ee6;backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;border-radius:0;padding:10px 0 12px;font-size:11px;color:var(--dim);display:flex;flex-direction:column;align-items:center;gap:3px}
+nav button svg{width:22px;height:22px}nav button.act{color:var(--gold)}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#000d;padding:10px 16px;border-radius:12px;opacity:0;transition:.3s;pointer-events:none}.toast.on{opacity:1}
+.hint{color:var(--dim);font-size:13px;margin:6px 0 0}
+</style></head><body>
+<header><h1>Holodeck</h1><span class="sub" id="live">connecting</span><span class="dot" id="dot"></span></header>
+<main>
+<section id="t-show" class="act">
+ <div class="card"><h2>Now playing</h2><div class="now" id="nowName">…</div><div class="sub" id="nowSub"></div>
+  <div class="btns" style="margin-top:12px"><button class="big" onclick="cmd('prev')">◀ Back</button><button class="big pri" onclick="cmd('next')">Next ▶</button></div>
+  <div class="btns" style="margin-top:8px"><button class="big gold" onclick="cmd('santa');toast('Here comes Santa')">🦌 Santa now</button><button class="big" id="qrBtn" onclick="toggleQR()">Show QR</button></div></div>
+ <div class="card"><h2>Tree lights</h2><div class="chips" id="lightChips"></div></div>
+ <div class="card"><h2>Quick</h2>
+  <div class="row"><label>Brightness</label><input type="range" min="0.1" max="1" step="0.01" data-k="display.brightness"></div>
+  <div class="row"><label>Snow</label><input type="range" min="0" max="1" step="0.01" data-k="snow.amount"></div>
+  <div class="row"><label>Wind</label><input type="range" min="0" max="1" step="0.01" data-k="snow.wind"></div>
+  <div class="row"><label>Greeting</label><input type="text" maxlength="60" data-k="greeting.text" style="flex:1.4"></div>
+ </div>
+</section>
+
+<section id="t-list">
+ <div class="card"><h2>Playlist</h2><div id="plist"></div>
+  <div class="row"><label>Shuffle</label><label class="sw"><input type="checkbox" data-k="shuffle"><span></span></label></div></div>
+ <div class="card"><h2>Add</h2><div class="btns" id="addScenes"></div><div class="btns" id="addVideos" style="margin-top:8px"></div></div>
+</section>
+
+<section id="t-photos">
+ <div class="card"><h2>Photo ornaments <span id="phCount"></span></h2>
+  <div class="grid" id="phGrid"></div>
+  <div class="btns" style="margin-top:12px"><button class="pri big" onclick="phIn.click()">Add photos</button></div>
+  <input type="file" id="phIn" accept="image/*" multiple hidden>
+  <div class="bar" id="phBar" hidden><i></i></div></div>
+ <div class="card"><div class="row"><label>Spotlight a photo now and then</label><label class="sw"><input type="checkbox" data-k="tree.photo_spotlight"><span></span></label></div></div>
+</section>
+
+<section id="t-videos">
+ <div class="card"><h2>Videos</h2><div id="vlist"></div>
+  <div class="btns" style="margin-top:12px"><button class="pri big" onclick="vIn.click()">Upload video</button></div>
+  <input type="file" id="vIn" accept="video/*" hidden>
+  <div class="bar" id="vBar" hidden><i></i></div><div class="sub" id="vMsg"></div></div>
+ <div class="card"><div class="row"><label>Video volume</label><input type="range" min="0" max="1" step="0.01" data-k="video.volume"></div></div>
+</section>
+
+<section id="t-keystone">
+ <div class="card"><h2>Keystone</h2>
+  <canvas id="ks"></canvas>
+  <div class="btns" style="margin-top:10px;justify-content:center">
+   <button class="sm" onclick="nudge(0,-1)">▲</button><button class="sm" onclick="nudge(-1,0)">◀</button><button class="sm" onclick="nudge(1,0)">▶</button><button class="sm" onclick="nudge(0,1)">▼</button>
+   <select id="step"><option value="1">1 px</option><option value="5" selected>5 px</option><option value="20">20 px</option></select></div>
+  <div class="btns" style="margin-top:10px"><button class="pri big" onclick="ksSave()">Save</button><button class="big" onclick="ksReset()">Reset</button></div></div>
+ <div class="card"><h2>Projector</h2>
+  <div class="row"><label>Turned</label><div class="chips" id="rotChips"></div></div>
+  <div class="row"><label>Mirror</label><label class="sw"><input type="checkbox" id="ksMirror"><span></span></label></div>
+  <div class="row"><label>Picture shape</label><select data-k="display.aspect"><option>9:16</option><option>2:3</option><option>3:4</option><option>1:1</option><option>4:3</option><option>16:9</option></select></div>
+  <div class="row"><label>Soft edges</label><input type="range" min="0" max="0.25" step="0.005" data-k="display.edge_fade"></div></div>
+</section>
+
+<section id="t-settings">
+ <div class="card"><h2>Tree</h2>
+  <div class="row"><label>Spin</label><input type="range" min="-0.6" max="0.6" step="0.01" data-k="tree.spin"></div>
+  <div class="row"><label>Branches</label><input type="range" min="0" max="1" step="0.01" data-k="tree.foliage"></div>
+  <div class="row"><label>Star</label><label class="sw"><input type="checkbox" data-k="tree.star"><span></span></label></div>
+  <div class="row"><label>Presents</label><label class="sw"><input type="checkbox" data-k="tree.presents"><span></span></label></div></div>
+ <div class="card"><h2>Magic</h2>
+  <div class="row"><label>Santa flyby</label><label class="sw"><input type="checkbox" data-k="extras.santa"><span></span></label></div>
+  <div class="row"><label>Santa every (min)</label><input type="number" min="1" max="60" step="1" data-k="extras.santa_every_min"></div>
+  <div class="row"><label>Shooting stars</label><label class="sw"><input type="checkbox" data-k="extras.shooting_stars"><span></span></label></div>
+  <div class="row"><label>Sparkle swirl</label><label class="sw"><input type="checkbox" data-k="extras.magic_swirl"><span></span></label></div>
+  <div class="row"><label>Big snowflakes</label><label class="sw"><input type="checkbox" data-k="snow.big_flakes"><span></span></label></div></div>
+ <div class="card"><h2>Greeting</h2>
+  <div class="row"><label>Show</label><label class="sw"><input type="checkbox" data-k="greeting.show"><span></span></label></div>
+  <div class="row"><label>Text</label><input type="text" maxlength="60" data-k="greeting.text" style="flex:1.4"></div>
+  <div class="row"><label>Position</label><select data-k="greeting.position"><option value="bottom">Bottom</option><option value="top">Top</option></select></div>
+  <div class="row"><label>New Year countdown</label><label class="sw"><input type="checkbox" data-k="newyear.countdown"><span></span></label></div></div>
+ <div class="card"><h2>Wi-Fi</h2><div id="wifiList" class="sub"></div>
+  <div class="btns" style="margin-top:10px"><button onclick="wifiScan()">Find networks</button></div></div>
+ <div class="card"><h2>System</h2><div class="sub" id="sysInfo"></div>
+  <div class="btns" style="margin-top:10px"><button onclick="sys('restart')">Restart show</button><button onclick="sys('reboot')">Reboot</button><button onclick="sys('poweroff')">Shut down</button></div></div>
+</section>
+</main>
+
+<nav id="nav"></nav>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+let S={config:null,status:{},videos:[],photos:[],scenes:[],lights:[]};
+const TABS=[["show","Show","M12 2l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17l-5.9 3 1.2-6.5L2.5 8.9 9.1 8z"],["list","Playlist","M4 6h16M4 12h16M4 18h10"],["photos","Ornaments","M12 3a1 1 0 011 1v1.1a7 7 0 11-2 0V4a1 1 0 011-1z"],["videos","Videos","M4 6h11v12H4zM15 10l5-3v10l-5-3"],["keystone","Keystone","M5 4l14 2-2 14-12-2z"],["settings","Settings","M12 8a4 4 0 100 8 4 4 0 000-8zM3 12h2M19 12h2M12 3v2M12 19v2"]];
+const LIGHT_NAMES={auto:"Light show",warm:"Warm white",multi:"Multicolor",rainbow:"Rainbow",chase:"Chase",candy:"Candy cane",sparkle:"Sparkle",wipe:"Color wipe",burst:"Bursts",breathe:"Gold glow"};
+let tab="show";
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),1800)}
+async function api(path,opt={}){const r=await fetch(path,{headers:{'Content-Type':'application/json'},...opt});if(r.status==401){location.reload();throw 0}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'Something went wrong');return j}
+const cmd=c=>api('/api/cmd',{method:'POST',body:JSON.stringify({cmd:c})}).catch(e=>toast(e.message));
+function get(o,k){return k.split('.').reduce((a,p)=>a==null?a:a[p],o)}
+function set(o,k,v){const p=k.split('.');let a=o;for(let i=0;i<p.length-1;i++)a=a[p[i]]??(a[p[i]]={});a[p[p.length-1]]=v}
+let saveT;function save(){clearTimeout(saveT);saveT=setTimeout(async()=>{try{const r=await api('/api/config',{method:'POST',body:JSON.stringify(S.config)});S.config=r.config;renderList()}catch(e){toast(e.message)}},350)}
+
+function bindInputs(){for(const el of $$('[data-k]')){const k=el.dataset.k,v=get(S.config,k);
+  if(document.activeElement===el)continue;
+  if(el.type=='checkbox')el.checked=!!v;else if(v!=null)el.value=v;
+  if(el._b)continue;el._b=1;
+  el.addEventListener(el.type=='text'?'input':'change',()=>{let nv=el.type=='checkbox'?el.checked:(el.type=='range'||el.type=='number')?parseFloat(el.value):el.value;set(S.config,k,nv);$$(`[data-k="${k}"]`).forEach(o=>{if(o!==el){if(o.type=='checkbox')o.checked=nv;else o.value=nv}});save()});
+  if(el.type=='range')el.addEventListener('input',()=>{set(S.config,k,parseFloat(el.value));save()})}}
+
+function renderShow(){const st=S.status;$('#dot').classList.toggle('on',!!st.live);$('#live').textContent=st.live?'live':'show not running';
+  const it=S.config.playlist[st.item];$('#nowName').textContent=it?label(it):'—';
+  $('#nowSub').textContent=st.live?`${st.out?st.out[0]+'×'+st.out[1]:''} · ${Math.round(st.fps||0)} fps · ${st.photos||0} photo ornaments`:'';
+  $('#qrBtn').textContent=st.setup?'Hide QR':'Show QR';
+  const lc=$('#lightChips');lc.innerHTML='';for(const l of S.lights){const b=document.createElement('button');b.className='chip'+(S.config.tree.lights==l?' on':'');b.textContent=LIGHT_NAMES[l]||l;b.onclick=()=>{S.config.tree.lights=l;save();renderShow()};lc.append(b)}
+  $('#sysInfo').textContent=st.live?`Holodeck ${st.version} · ${st.ip||''} · output ${st.out?st.out.join('×'):''}`:''}
+function toggleQR(){cmd(S.status.setup?'setup off':'setup on');S.status.setup=!S.status.setup;renderShow()}
+function label(it){if(it.type=='video')return '🎬 '+it.file;const s=S.scenes.find(x=>x[0]==it.scene);return (it.scene=='tree'?'🎄 ':it.scene=='fireworks'?'🎆 ':'❄️ ')+(s?s[1]:it.scene)}
+function fmtSize(n){return n>1e9?(n/1e9).toFixed(1)+' GB':n>1e6?(n/1e6).toFixed(0)+' MB':(n/1e3).toFixed(0)+' KB'}
+
+function renderList(){const pl=S.config.playlist,box=$('#plist');box.innerHTML='';
+  pl.forEach((it,i)=>{const d=document.createElement('div');d.className='item'+(S.status.item==i?' cur':'');
+    const extra=it.type=='video'?`<div class="sub">plays <input type="number" min="1" max="50" value="${it.plays}" data-f="plays"> <select data-f="fit"><option value="fill" ${it.fit=='fill'?'selected':''}>Fill</option><option value="fit" ${it.fit=='fit'?'selected':''}>Fit</option></select> snow <input type="checkbox" data-f="snow" ${it.snow?'checked':''}></div>`
+      :`<div class="sub"><input type="number" min="1" max="600" step="0.5" value="${+(it.seconds/60).toFixed(1)}" data-f="min"> min</div>`;
+    d.innerHTML=`<label class="sw"><input type="checkbox" ${it.enabled?'checked':''} data-f="en"><span></span></label><div class="nm"><b></b>${extra}</div><button class="sm" data-a="play">▶</button><button class="sm" data-a="up">↑</button><button class="sm" data-a="del">✕</button>`;
+    d.querySelector('b').textContent=label(it);
+    d.querySelectorAll('[data-f]').forEach(el=>el.onchange=()=>{const f=el.dataset.f;if(f=='en')it.enabled=el.checked;else if(f=='min')it.seconds=Math.max(10,parseFloat(el.value||1)*60);else if(f=='plays')it.plays=parseInt(el.value||1);else if(f=='fit')it.fit=el.value;else if(f=='snow')it.snow=el.checked;save()});
+    d.querySelector('[data-a=play]').onclick=()=>cmd('play '+i);
+    d.querySelector('[data-a=up]').onclick=()=>{if(i>0){pl.splice(i-1,0,pl.splice(i,1)[0]);save();renderList()}};
+    d.querySelector('[data-a=del]').onclick=()=>{pl.splice(i,1);save();renderList()};
+    box.append(d)});
+  const as=$('#addScenes');as.innerHTML='';for(const [id,nm] of S.scenes){const b=document.createElement('button');b.textContent='+ '+nm;b.onclick=()=>{pl.push({type:'scene',scene:id,seconds:300,enabled:true});save();renderList()};as.append(b)}
+  const av=$('#addVideos');av.innerHTML='';for(const v of S.videos){const b=document.createElement('button');b.textContent='+ '+v.name;b.onclick=()=>{pl.push({type:'video',file:v.name,plays:1,fit:'fill',snow:false,enabled:true});save();renderList()};av.append(b)}}
+
+function renderPhotos(){const g=$('#phGrid');g.innerHTML='';$('#phCount').textContent=`(${S.photos.length}/${S.max_photos||16})`;
+  for(const p of S.photos){const d=document.createElement('div');d.className='ph';d.innerHTML='<img loading="lazy"><button>✕</button>';d.querySelector('img').src='/media/photos/'+encodeURIComponent(p.name)+'?v='+p.size;
+    d.querySelector('button').onclick=async()=>{await api('/api/media?kind=photo&name='+encodeURIComponent(p.name),{method:'DELETE'});refresh()};g.append(d)}}
+$('#phIn').onchange=async e=>{const files=[...e.target.files];e.target.value='';const bar=$('#phBar');bar.hidden=false;let n=0;
+  for(const f of files){try{const blob=await squareJpeg(f);await upload('photo',(f.name.replace(/\.[^.]+$/,'')||'photo')+'.jpg',blob)}catch(err){toast(err.message||'Could not read that photo')}n++;bar.firstChild.style.width=(n/files.length*100)+'%'}
+  bar.hidden=true;refresh();toast('Ornaments updated')};
+async function squareJpeg(file){const img=await createImageBitmap(file);const s=Math.min(img.width,img.height),c=document.createElement('canvas');c.width=c.height=512;
+  c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,512,512);return await new Promise(r=>c.toBlob(r,'image/jpeg',0.9))}
+function upload(kind,name,blob,onp){return new Promise((res,rej)=>{const x=new XMLHttpRequest();x.open('PUT',`/api/upload?kind=${kind}&name=${encodeURIComponent(name)}`);
+  x.upload.onprogress=e=>onp&&e.lengthComputable&&onp(e.loaded/e.total);x.onload=()=>{let j={};try{j=JSON.parse(x.responseText)}catch(_){};x.status==200?res(j):rej(new Error(j.error||'Upload failed'))};x.onerror=()=>rej(new Error('Upload failed'));x.send(blob)})}
+
+function renderVideos(){const b=$('#vlist');b.innerHTML=S.videos.length?'':'<div class="sub">No videos yet.</div>';
+  for(const v of S.videos){const d=document.createElement('div');d.className='item';d.innerHTML='<div class="nm"><b></b><div class="sub"></div></div><button class="sm">▶</button><button class="sm">✕</button>';
+    d.querySelector('b').textContent=v.name;d.querySelector('.sub').textContent=fmtSize(v.size);
+    const [pb,db]=d.querySelectorAll('button');pb.onclick=()=>{const i=S.config.playlist.findIndex(it=>it.type=='video'&&it.file==v.name);if(i>=0)cmd('play '+i);else toast('Add it to the playlist first')};
+    db.onclick=async()=>{if(!confirm('Remove '+v.name+'?'))return;await api('/api/media?kind=video&name='+encodeURIComponent(v.name),{method:'DELETE'});refresh()};b.append(d)}}
+$('#vIn').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const bar=$('#vBar');bar.hidden=false;$('#vMsg').textContent='Uploading '+f.name;
+  try{await upload('video',f.name,f,p=>bar.firstChild.style.width=(p*100)+'%');$('#vMsg').textContent='Added to the playlist';refresh()}catch(err){$('#vMsg').textContent=err.message}bar.hidden=true};
+
+// ---------- keystone ----------
+const cv=$('#ks'),ctx=cv.getContext('2d');let K={c:null,sel:0,drag:-1,rot:0,mir:false,dirty:false};
+function outDims(){const o=S.status.out||[1920,1080];return K.rot%180?[o[1],o[0]]:[o[0],o[1]]}
+function aspectVal(){const [a,b]=(S.config.display.aspect||'9:16').split(':').map(Number);return a/b}
+function defCorners(){const [vw,vh]=outDims();let fw=aspectVal()*vh/vw,fh=1;if(fw>1){fh=1/fw;fw=1}const x0=.5-fw/2,x1=.5+fw/2,y0=.5-fh/2,y1=.5+fh/2;return [[x0,y0],[x1,y0],[x1,y1],[x0,y1]]}
+function ksInit(){K.rot=S.config.display.rotate||0;K.mir=!!S.config.display.mirror;K.c=S.config.display.corners?JSON.parse(JSON.stringify(S.config.display.corners)):defCorners();K.dirty=false;$('#ksMirror').checked=K.mir;renderRot();ksDraw()}
+function renderRot(){const r=$('#rotChips');r.innerHTML='';for(const a of [0,90,180,270]){const b=document.createElement('button');b.className='chip'+(K.rot==a?' on':'');b.textContent=a+'°';b.onclick=()=>{K.rot=a;K.c=defCorners();K.dirty=true;cmd(`mount ${K.rot} ${K.mir?1:0}`);preview();renderRot();ksDraw()};r.append(b)}}
+$('#ksMirror').onchange=e=>{K.mir=e.target.checked;K.dirty=true;cmd(`mount ${K.rot} ${K.mir?1:0}`)};
+function ksGeom(){const [vw,vh]=outDims(),W=cv.clientWidth,pad=16,iw=W-pad*2,ih=Math.min(iw*vh/vw,window.innerHeight*.55),iw2=ih*vw/vh;return {pad,ox:(W-iw2)/2,oy:pad,iw:iw2,ih,H:ih+pad*2}}
+function ksDraw(){if(!K.c)return;const g=ksGeom(),dpr=devicePixelRatio||1;cv.style.height=g.H+'px';cv.width=cv.clientWidth*dpr;cv.height=g.H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,cv.width,cv.height);ctx.strokeStyle='#3a4a40';ctx.lineWidth=1;ctx.strokeRect(g.ox,g.oy,g.iw,g.ih);
+  const P=K.c.map(([u,v])=>[g.ox+u*g.iw,g.oy+v*g.ih]);
+  ctx.beginPath();P.forEach((p,i)=>i?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.fillStyle='#1f7a3f55';ctx.fill();ctx.strokeStyle='#f2c14e';ctx.lineWidth=2;ctx.stroke();
+  ctx.strokeStyle='#f2c14e55';ctx.lineWidth=1;for(let i=1;i<4;i++){const t=i/4;const a=lerp(P[0],P[3],t),b=lerp(P[1],P[2],t),c=lerp(P[0],P[1],t),d=lerp(P[3],P[2],t);ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.moveTo(...c);ctx.lineTo(...d);ctx.stroke()}
+  const names=['top left','top right','bottom right','bottom left'];P.forEach((p,i)=>{ctx.beginPath();ctx.arc(p[0],p[1],i==K.sel?13:10,0,7);ctx.fillStyle=i==K.sel?'#d0213a':'#f2c14e';ctx.fill();ctx.fillStyle='#fff';ctx.font='12px system-ui';ctx.textAlign='center';ctx.fillText(i+1,p[0],p[1]+4)});
+  ctx.fillStyle='#9fb0a6';ctx.textAlign='left';ctx.fillText('Selected: '+names[K.sel],g.ox,g.oy+g.ih+13)}
+const lerp=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+let lastSend=0,sendT;function preview(){const now=Date.now();clearTimeout(sendT);const go=()=>{lastSend=Date.now();cmd('corners '+K.c.flat().map(v=>v.toFixed(4)).join(' '))};if(now-lastSend>45)go();else sendT=setTimeout(go,45)}
+function ptr(e){const r=cv.getBoundingClientRect(),g=ksGeom();return [(e.clientX-r.left-g.ox)/g.iw,(e.clientY-r.top-g.oy)/g.ih]}
+cv.addEventListener('pointerdown',e=>{const g=ksGeom(),[u,v]=ptr(e);let best=-1,bd=1e9;K.c.forEach(([x,y],i)=>{const d=Math.hypot((x-u)*g.iw,(y-v)*g.ih);if(d<bd){bd=d;best=i}});if(bd<44){K.sel=best;K.drag=best;cv.setPointerCapture(e.pointerId);ksDraw()}});
+cv.addEventListener('pointermove',e=>{if(K.drag<0)return;const [u,v]=ptr(e);K.c[K.drag]=[Math.min(1.3,Math.max(-.3,u)),Math.min(1.3,Math.max(-.3,v))];K.dirty=true;preview();ksDraw()});
+cv.addEventListener('pointerup',()=>{K.drag=-1});cv.addEventListener('pointercancel',()=>{K.drag=-1});
+function nudge(dx,dy){const [vw,vh]=outDims(),s=+$('#step').value;const c=K.c[K.sel];c[0]+=dx*s/vw;c[1]+=dy*s/vh;K.dirty=true;preview();ksDraw()}
+async function ksSave(){S.config.display.corners=K.c;S.config.display.rotate=K.rot;S.config.display.mirror=K.mir;clearTimeout(saveT);
+  try{const r=await api('/api/config',{method:'POST',body:JSON.stringify(S.config)});S.config=r.config;K.dirty=false;await cmd('preview_end');toast('Keystone saved')}catch(e){toast(e.message)}}
+function ksReset(){K.c=defCorners();K.dirty=true;preview();ksDraw()}
+window.addEventListener('resize',ksDraw);
+
+function showTab(t){if(tab=='keystone'&&t!='keystone'){cmd('grid off');if(K.dirty){cmd('preview_end');cmd(`mount ${S.config.display.rotate} ${S.config.display.mirror?1:0}`);toast('Keystone changes not saved')}}
+  tab=t;$$('section').forEach(s=>s.classList.toggle('act',s.id=='t-'+t));$$('nav button').forEach(b=>b.classList.toggle('act',b.dataset.t==t));
+  if(t=='keystone'){cmd('grid on');ksInit()}}
+$('#nav').innerHTML=TABS.map(([id,nm,d])=>`<button data-t="${id}" class="${id==tab?'act':''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>${nm}</button>`).join('');
+$$('nav button').forEach(b=>b.onclick=()=>showTab(b.dataset.t));
+async function wifiScan(){const b=$('#wifiList');b.textContent='Looking…';try{const j=await api('/api/wifi/scan',{method:'POST',body:'{}'});b.innerHTML='';
+  if(!j.networks.length)b.textContent='No networks found.';for(const n of j.networks){const d=document.createElement('div');d.className='item';d.innerHTML='<div class="nm"><b></b><div class="sub"></div></div><button class="sm">Join</button>';
+  d.querySelector('b').textContent=n.ssid;d.querySelector('.sub').textContent=n.signal+'%'+(n.secure?' · secured':'');
+  d.querySelector('button').onclick=async()=>{const pw=n.secure?prompt('Password for '+n.ssid):'';if(n.secure&&!pw)return;try{const r=await api('/api/wifi/join',{method:'POST',body:JSON.stringify({ssid:n.ssid,password:pw})});
+    toast(r.pending?'Switching over. Scan the new code on the wall.':'Joined '+n.ssid)}catch(e){toast(e.message)}};b.append(d)}}catch(e){b.textContent=e.message}}
+async function sys(a){const msg={restart:'Restart the show?',reboot:'Reboot the Holodeck?',poweroff:'Shut down the Holodeck? You\u2019ll need to unplug and replug it to start again.'}[a];if(!confirm(msg))return;await api('/api/system',{method:'POST',body:JSON.stringify({action:a})});toast('OK')}
+
+async function refresh(){try{const j=await api('/api/state');const first=!S.config;S={...S,...j};if(first||!saveT){bindInputs()}renderShow();renderList();renderPhotos();renderVideos();if(first&&tab=='keystone')ksInit()}catch(e){}}
+async function poll(){try{const j=await api('/api/state');S.status=j.status;S.videos=j.videos;S.photos=j.photos;renderShow();if(tab=='list')renderListCur()}catch(e){}}
+function renderListCur(){$$('#plist .item').forEach((d,i)=>d.classList.toggle('cur',S.status.item==i))}
+window.addEventListener('pagehide',()=>{if(tab=='keystone')navigator.sendBeacon&&0});
+refresh();setInterval(poll,3000);
+</script></body></html>

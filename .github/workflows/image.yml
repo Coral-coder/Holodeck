@@ -1,0 +1,51 @@
+name: Build Pi image
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish as a release (tag like v1.0.0, blank to only build)"
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  renderer-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build renderer natively (compile check)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsdl2-dev libsdl2-ttf-dev libcjson-dev libqrencode-dev libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libavutil-dev libgles-dev libegl-dev pkg-config
+          make -C renderer
+          python3 -m py_compile web/holodeck_web.py
+  image:
+    needs: renderer-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static binfmt-support parted e2fsprogs xz-utils zerofree
+          sudo systemctl restart systemd-binfmt || true
+          ls /proc/sys/fs/binfmt_misc/ | grep -i aarch64
+      - name: Build image
+        run: sudo WORK=$PWD/work OUT=$PWD/out bash image/build-image.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: holodeck-image
+          path: out/*
+          compression-level: 0
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.release }}"; [ -z "$TAG" ] && TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --title "Holodeck $TAG" --notes "Flash holodeck.img.xz with Raspberry Pi Imager (Use custom)." --target "$GITHUB_SHA" || \
+          gh release upload "$TAG" out/holodeck.img.xz out/holodeck.img.xz.sha256 --clobber

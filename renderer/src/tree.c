@@ -1,0 +1,528 @@
+// The hero scene: a slowly turning 3D Christmas tree with light shows, ornaments,
+// photo ornaments, garland, star topper, presents and magic.
+#include "common.h"
+#include "fx.h"
+
+#define MAX_SPRIGS 7000
+#define MAX_BULBS 420
+#define MAX_ORN 900
+#define TIERS 7
+
+static const float BASE_Y = -0.62f, TOP_Y = 0.56f, RADIUS = 0.44f;
+static const float CAM_D = 3.4f, CAM_Y = 0.05f, CAM_TILT = 0.07f;
+
+typedef struct { float x, y, z, h, th, d, u; int strand; float seed; } Bulb;
+typedef struct { float x, y, z, r; float cr, cg, cb; int type; float th, h, seed; int layer; } Orn;
+
+static Bulb bulbs[MAX_BULBS]; static int nbulbs;
+static Orn orns[MAX_ORN]; static int norns;
+static int nsprigs;
+static GLuint sprig_vao, sprig_vbo, sprig_prog, orn_prog, bulb_prog, star_prog, gift_prog, ground_prog;
+static GLuint bulb_tex;
+static float bulb_rgb[MAX_BULBS][3];
+static float prev_rgb[MAX_BULBS][3];
+static Batch orn_batch, bulb_batch;
+static float spin_angle;
+static float star_boost;
+static float swirl_t = -1, swirl_next = 20;
+static int spot_idx = -1; static float spot_t = -1, spot_next = 14;
+static int photo_slots[MAX_PHOTOS];
+
+static float tree_r(float h) {
+    float env = RADIUS * powf(1.0f - h, 1.05f);
+    float s = fractf(h * TIERS);
+    return env * (0.64f + 0.36f * powf(1.0f - s, 0.9f)) * (1.0f - 0.1f * h);
+}
+static float tree_y(float h) { return BASE_Y + h * (TOP_Y - BASE_Y); }
+
+// ---------------- shaders ----------------
+static const char *SPRIG_VS =
+"#version 300 es\n"
+"layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2; layout(location=3) in vec4 a3;\n"
+"uniform mat4 uProj; uniform mat4 uView; uniform float uSpin; uniform sampler2D uBulbs; uniform vec3 uAmb;\n"
+"out vec2 vUV; out vec3 vCol; out float vFrost; out float vSeed;\n"
+"void main(){\n"
+"  vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c;\n"
+"  vec3 p = a0.xyz; float size = a0.w; float seed = a1.x; float d = a1.y; float zr; vSeed = seed;\n"
+"  vec4 vp = uView * vec4(p, 1.0);\n"
+"  float cs = cos(uSpin), sn = sin(uSpin);\n"
+"  vec2 outw = normalize(p.xz + 1e-4); vec2 rot = vec2(outw.x*cs + outw.y*sn, -outw.x*sn + outw.y*cs);\n"
+"  zr = rot.y;\n"
+"  vec2 dir = normalize(vec2(rot.x, -0.45 - 0.5*(1.0-abs(rot.x)) ) );\n"
+"  float j = (seed - 0.5) * 0.9; dir = mat2(cos(j), sin(j), -sin(j), cos(j)) * dir;\n"
+"  vec2 nrm = vec2(-dir.y, dir.x);\n"
+"  vec2 off = dir * ((c.x*0.5+0.5) * size * 2.0) + nrm * (c.y * size * 0.55);\n"
+"  vp.xy += off;\n"
+"  gl_Position = uProj * vp;\n"
+"  vec3 L = texelFetch(uBulbs, ivec2(int(a2.x),0), 0).rgb * a3.x + texelFetch(uBulbs, ivec2(int(a2.y),0), 0).rgb * a3.y + texelFetch(uBulbs, ivec2(int(a2.z),0), 0).rgb * a3.z;\n"
+"  float shade = (0.30 + 0.70*(0.5+0.5*zr)) * (0.45 + 0.55*d);\n"
+"  vec3 base = mix(vec3(0.01,0.06,0.03), vec3(0.04,0.2,0.08), a1.z);\n"
+"  vCol = base * shade + L * 0.55 * (0.35 + 0.65*d) * (0.35 + 0.65*(0.5+0.5*zr)) + uAmb * 0.05 * shade;\n"
+"  vFrost = a3.w * (0.4 + 0.6*(0.5+0.5*zr));\n"
+"}\n";
+static const char *SPRIG_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; in vec3 vCol; in float vFrost; in float vSeed; out vec4 o;\n"
+"void main(){\n"
+"  float t = vUV.x*0.5+0.5; float y = vUV.y;\n"
+"  float w = 0.95*(1.0 - t*0.75); if (abs(y) > w || t > 0.98) discard;\n"
+"  float s = fract(t*11.0 + abs(y)*2.2 + vSeed*3.0);\n"
+"  float needle = smoothstep(0.55, 0.15, abs(s - 0.5));\n"
+"  float stem = smoothstep(0.12, 0.0, abs(y));\n"
+"  float a = max(needle * smoothstep(w, w*0.6, abs(y)), stem*0.9);\n"
+"  if (a < 0.35) discard;\n"
+"  vec3 col = vCol * (0.75 + 0.45*t) * (0.85 + 0.3*needle);\n"
+"  float frost = vFrost * smoothstep(0.55, 0.95, t) * step(0.0, y + 0.2);\n"
+"  col = mix(col, vec3(0.78, 0.84, 0.92) * (0.5 + 0.5*vFrost), frost*0.75);\n"
+"  o = vec4(col, 1.0);\n"
+"}\n";
+
+static const char *ORN_VS =
+"#version 300 es\n"
+"layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2; layout(location=3) in vec4 a3;\n"
+"uniform mat4 uProj;\n"
+"out vec2 vUV; out vec4 vC; out vec4 vO; out vec4 vX;\n"
+"void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c*1.15;\n"
+"  vec4 vp = vec4(a0.xyz, 1.0); vp.xy += c * a0.w * 1.15; vp.z += a0.w;\n"
+"  gl_Position = uProj * vp; vC = a1; vO = a2; vX = a3; }\n";
+static const char *ORN_FS =
+"#version 300 es\nprecision highp float; precision highp sampler2DArray;\n"
+"in vec2 vUV; in vec4 vC; in vec4 vO; in vec4 vX; out vec4 o;\n"
+"uniform sampler2DArray uPhotos; uniform vec3 uAmb; uniform float uTime;\n"
+"void main(){\n"
+"  float r2 = dot(vUV, vUV); int type = int(vC.w + 0.5);\n"
+"  vec2 cp = vUV - vec2(0.0, 1.0); bool cap = type != 2 && abs(cp.x) < 0.24 && cp.y > -0.16 && cp.y < 0.06;\n"
+"  if (r2 > 1.0 && !cap) discard;\n"
+"  vec3 n = vec3(vUV, sqrt(max(0.0, 1.0 - r2)));\n"
+"  vec3 L = normalize(vec3(-0.45, 0.6, 0.65));\n"
+"  float diff = max(0.0, dot(n, L)); vec3 h = normalize(L + vec3(0,0,1)); float spec = pow(max(0.0, dot(n, h)), 60.0);\n"
+"  float fres = pow(1.0 - n.z, 3.0);\n"
+"  vec3 base = vC.rgb; vec3 col;\n"
+"  if (cap) { float g = 0.6 + 0.4*sin(cp.x*40.0); col = vec3(0.85, 0.65, 0.25) * (0.4 + 0.6*g); o = vec4(col * vX.z, vX.z); return; }\n"
+"  if (type == 1) {\n"
+"    vec3 f = normalize(vO.xyz); vec3 up = vec3(0.0, 1.0, 0.0); vec3 rt = normalize(cross(up, f)); up = cross(f, rt);\n"
+"    float fd = dot(n, f); vec2 pc = vec2(dot(n, rt), dot(n, up)); float pr = length(pc);\n"
+"    vec3 glass = base * (0.22 + 0.8*diff);\n"
+"    if (fd > 0.0 && pr < 0.78) { vec2 puv = pc / 0.78 * 0.5 + 0.5;\n"
+"      vec3 ph = texture(uPhotos, vec3(puv.x, 1.0 - puv.y, vO.w)).rgb; col = ph * (0.62 + 0.42*diff) * (1.0 - 0.25*pr*pr); }\n"
+"    else if (fd > 0.0 && pr < 0.86) { float g = 0.55 + 0.45*sin(atan(pc.y, pc.x)*24.0); col = vec3(0.95, 0.72, 0.28) * (0.35 + 0.75*diff) * (0.8 + 0.2*g); }\n"
+"    else col = glass;\n"
+"    col += vec3(1.0) * spec * 0.8 + (uAmb*0.5 + vec3(0.2,0.16,0.12)) * fres * 0.7;\n"
+"  } else if (type == 2) {\n"
+"    col = base * (0.35 + 0.8*diff) + vec3(1.0, 0.95, 0.85) * spec * 1.6 * vX.x;\n"
+"  } else {\n"
+"    float stripe = vX.y > 0.5 ? step(0.5, fract(n.y*3.0 + 0.25)) : 0.0;\n"
+"    vec3 b2 = mix(base, vec3(0.95, 0.8, 0.45), stripe*0.8);\n"
+"    col = b2 * (0.18 + 0.85*diff) + vec3(1.0) * spec * 1.4 + (uAmb*0.7 + b2*0.4) * fres * 0.8;\n"
+"    float glint = pow(max(0.0, sin(uTime*1.7 + vX.y*20.0)), 30.0); col += vec3(1.0,0.95,0.8) * glint * spec * 3.0;\n"
+"  }\n"
+"  o = vec4(col * vX.z, vX.z);\n"
+"}\n";
+
+static const char *BULB_VS =
+"#version 300 es\n"
+"layout(location=0) in vec4 a0; layout(location=1) in vec4 a1;\n"
+"uniform mat4 uProj; out vec2 vUV; out vec4 vC;\n"
+"void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c;\n"
+"  vec4 vp = vec4(a0.xyz, 1.0); vp.xy += c * a0.w; vp.z += 0.012; gl_Position = uProj * vp; vC = a1; }\n";
+static const char *BULB_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; in vec4 vC; out vec4 o;\n"
+"void main(){ float r = length(vUV); float core = exp(-r*r*90.0); float halo = exp(-r*r*12.0) * 0.42 + exp(-r*3.0)*0.06;\n"
+"  vec3 c = vC.rgb * vC.a; vec3 col = c * halo + mix(c, vec3(1.0), 0.45) * core * 1.2 * min(1.0, vC.a*1.5);\n"
+"  o = vec4(col, 0.0); }\n";
+
+static const char *STAR_VS =
+"#version 300 es\n"
+"uniform vec2 uScale; uniform vec3 uPos; out vec2 vUV;\n"
+"void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1))*2.0-1.0; vUV = c * 3.2;\n"
+"  gl_Position = vec4((uPos.xy + c * uPos.z * 3.2) * uScale, 0.0, 1.0); }\n";
+static const char *STAR_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; out vec4 o; uniform float uTime; uniform float uBoost;\n"
+"float sdStar5(vec2 p, float r, float rf){ const vec2 k1 = vec2(0.809016994375, -0.587785252292); const vec2 k2 = vec2(-k1.x, k1.y);\n"
+"  p.x = abs(p.x); p -= 2.0*max(dot(k1,p),0.0)*k1; p -= 2.0*max(dot(k2,p),0.0)*k2; p.x = abs(p.x); p.y -= r;\n"
+"  vec2 ba = rf*vec2(-k1.y,k1.x) - vec2(0,1); float h = clamp(dot(p,ba)/dot(ba,ba), 0.0, r);\n"
+"  return length(p-ba*h) * sign(p.y*ba.x-p.x*ba.y); }\n"
+"void main(){ vec2 p = vUV; float r = length(p); float ang = atan(p.y, p.x);\n"
+"  float d = sdStar5(p, 1.0, 0.45);\n"
+"  float body = smoothstep(0.02, -0.02, d);\n"
+"  float seg = 6.2831853/10.0; float a2 = mod(ang + 1.5707963, seg) - seg*0.5;\n"
+"  float facet = sign(a2); float lit = 0.62 + 0.38 * facet * sin(floor((ang + 1.5707963)/seg)*0.63 + 0.9);\n"
+"  float edge = smoothstep(-0.12, 0.0, d);\n"
+"  vec3 gold = mix(vec3(1.0, 0.68, 0.2), vec3(1.0, 0.93, 0.62), lit);\n"
+"  vec3 col = gold * (0.75 + 0.5*lit) * (1.0 - 0.35*edge) + vec3(1.0, 0.98, 0.9) * exp(-r*r*7.0) * 1.1;\n"
+"  float tw = 0.85 + 0.15*sin(uTime*2.3) + uBoost;\n"
+"  float glow = (exp(-r*1.25)*0.55 + exp(-r*r*0.6)*0.25) * tw;\n"
+"  float rays = 0.0; for (int i=0;i<2;i++){ float rot = uTime*(0.08 + 0.05*float(i)) + float(i)*0.39;\n"
+"     rays += pow(abs(cos((ang + rot)*4.0)), 120.0) * exp(-r*(0.9 - 0.25*uBoost)) * (0.9 - 0.4*float(i)); }\n"
+"  rays += pow(abs(cos(ang*2.0 + 0.0)), 600.0) * exp(-r*0.55) * 0.8;\n"
+"  vec3 glowc = vec3(1.0, 0.8, 0.45) * glow + vec3(1.0, 0.92, 0.75) * rays * tw;\n"
+"  o = vec4(col * body + glowc * (1.0 - body), body); }\n";
+
+static const char *GIFT_VS =
+"#version 300 es\n"
+"uniform vec2 uScale; uniform vec4 uRect; out vec2 vUV;\n"
+"void main(){ vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); vUV = c;\n"
+"  gl_Position = vec4((uRect.xy + (c - vec2(0.5, 0.0)) * uRect.zw) * uScale, 0.0, 1.0); }\n";
+static const char *GIFT_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; out vec4 o; uniform vec3 uBox; uniform vec3 uRib; uniform vec3 uLight; uniform float uTime; uniform float uSeed;\n"
+"float circ(vec2 p, vec2 c, vec2 r){ vec2 q = (p-c)/r; return 1.0 - smoothstep(0.85, 1.0, dot(q,q)); }\n"
+"void main(){ vec2 p = vUV; float a = 0.0; vec3 col = vec3(0);\n"
+"  float frontTop = 0.62; float topH = 0.16; float sk = 0.12;\n"
+"  bool front = p.y < frontTop && p.x > 0.02 && p.x < 0.98 - sk;\n"
+"  float tx = p.x - (p.y - frontTop)/topH * sk; bool top = p.y >= frontTop && p.y < frontTop + topH && tx > 0.02 && tx < 0.98 - sk;\n"
+"  bool side = p.x >= 0.98 - sk && p.x < 0.98 && p.y < frontTop + (p.x - (0.98 - sk))/sk*topH && p.y > (p.x - (0.98-sk))/sk*topH*0.0 + 0.0;\n"
+"  float shade = 0.0; vec2 uv;\n"
+"  if (front) { shade = 0.75; uv = vec2(p.x/(0.96-sk), p.y/frontTop); }\n"
+"  else if (top) { shade = 1.0; uv = vec2(tx/(0.96-sk), 0.5); }\n"
+"  else if (side) { shade = 0.45; uv = vec2(0.5, p.y/frontTop); }\n"
+"  if (shade > 0.0) { a = 1.0;\n"
+"    float pattern = 0.92 + 0.08*step(0.5, fract((uv.x + uv.y)*6.0 + uSeed));\n"
+"    col = uBox * shade * pattern;\n"
+"    float rv = smoothstep(0.075, 0.06, abs(uv.x - 0.5)); float rh = front ? smoothstep(0.075, 0.06, abs(uv.y - 0.55)) : (top ? smoothstep(0.2,0.15, abs(fract((p.y-frontTop)/topH)-0.5))*0.0 : 0.0);\n"
+"    float rib = max(rv, rh); col = mix(col, uRib * shade * (0.8 + 0.4*sin(uv.y*30.0 + uTime)), rib);\n"
+"    col *= 0.55 + 0.6*uLight; }\n"
+"  float bow = max(circ(p, vec2(0.37, frontTop + topH + 0.06), vec2(0.13, 0.09)), circ(p, vec2(0.57, frontTop + topH + 0.06), vec2(0.13, 0.09)));\n"
+"  bow = max(bow, circ(p, vec2(0.47, frontTop + topH + 0.02), vec2(0.05, 0.05)));\n"
+"  if (bow > 0.0) { col = mix(col, uRib * (0.7 + 0.5*uLight), bow); a = max(a, bow); }\n"
+"  float glint = pow(max(0.0, sin(uTime*1.3 + uSeed*10.0)), 40.0) * exp(-dot(p - vec2(0.62, 0.8), p - vec2(0.62, 0.8))*200.0);\n"
+"  col += vec3(1.0, 0.95, 0.8) * glint * 2.0;\n"
+"  o = vec4(col * a, a); }\n";
+
+static const char *GROUND_FS =
+"#version 300 es\nprecision highp float;\n"
+"in vec2 vUV; out vec4 o; uniform vec3 uLight;\n"
+"void main(){ vec2 p = (vUV - vec2(0.5, 0.0)) * vec2(2.0, 1.0); float h = 0.5*exp(-p.x*p.x*2.5);\n"
+"  float m = smoothstep(h, h - 0.35, p.y) * smoothstep(-0.02, 0.15, p.y) ;\n"
+"  float fade = exp(-p.x*p.x*2.0);\n"
+"  vec3 col = mix(vec3(0.55, 0.62, 0.75), vec3(0.85, 0.9, 1.0), smoothstep(0.0, h, p.y)) * 0.28 * fade + uLight * 0.15 * fade;\n"
+"  o = vec4(col * m, m * 0.0); }\n";
+
+// ---------------- setup ----------------
+static void add_bulb(float h, float th, float dmul, int strand, float u) {
+    if (nbulbs >= MAX_BULBS) return;
+    Bulb *b = &bulbs[nbulbs++];
+    float r = tree_r(h) * dmul;
+    b->x = r * cosf(th); b->z = r * sinf(th); b->y = tree_y(h) - 0.012f;
+    b->h = h; b->th = th; b->d = dmul; b->u = u; b->strand = strand; b->seed = frand();
+}
+
+void tree_init(void) {
+    rng_t R = { 12345 };
+    // light strands: spirals wound around the tree
+    const int strands = 5; const int per = 58;
+    for (int s = 0; s < strands; s++) {
+        float th0 = s * 2 * PI_F / strands;
+        for (int i = 0; i < per; i++) {
+            float u = (i + 0.5f) / per; float h = 0.02f + 0.93f * u;
+            float turns = 3.2f;
+            add_bulb(h, th0 + u * turns * 2 * PI_F + rng_range(&R, -0.05f, 0.05f), rng_range(&R, 0.93f, 1.04f), s, u);
+        }
+    }
+    for (int i = 0; nbulbs < MAX_BULBS - 10 && i < 110; i++) {
+        float h = powf(rng_f(&R), 0.8f) * 0.92f; add_bulb(h, rng_range(&R, 0, 2 * PI_F), rng_range(&R, 0.75f, 1.02f), strands, rng_f(&R));
+    }
+
+    // ornaments
+    const float pal[][3] = { {0.85f,0.06f,0.08f}, {0.95f,0.72f,0.18f}, {0.75f,0.78f,0.85f}, {0.12f,0.3f,0.9f}, {0.6f,0.1f,0.7f}, {0.05f,0.55f,0.35f}, {0.95f,0.35f,0.55f} };
+    for (int i = 0; i < 64; i++) {
+        Orn *o = &orns[norns++];
+        float h = 0.04f + 0.86f * powf(rng_f(&R), 0.85f);
+        o->th = rng_range(&R, 0, 2 * PI_F); o->h = h;
+        float r = tree_r(h) * 1.0f; o->x = r * cosf(o->th); o->z = r * sinf(o->th); o->y = tree_y(h) - 0.02f;
+        o->r = 0.021f + 0.012f * rng_f(&R) * (1.0f - h * 0.5f);
+        int c = (int)(rng_f(&R) * 7) % 7; o->cr = pal[c][0]; o->cg = pal[c][1]; o->cb = pal[c][2];
+        o->type = 0; o->seed = rng_f(&R); o->layer = 0;
+    }
+    // photo ornament slots: evenly around the tree at mid heights
+    for (int i = 0; i < MAX_PHOTOS; i++) {
+        Orn *o = &orns[norns]; photo_slots[i] = norns++;
+        float h = 0.18f + 0.5f * fractf(i * 0.618f);
+        o->th = i * 2.39996f; o->h = h;
+        float r = tree_r(h) * 1.03f; o->x = r * cosf(o->th); o->z = r * sinf(o->th); o->y = tree_y(h) - 0.03f;
+        o->r = 0.05f - 0.012f * h; o->cr = 0.75f; o->cg = 0.08f; o->cb = 0.1f; o->type = 1; o->layer = i; o->seed = rng_f(&R);
+    }
+    // garland beads: two gold and one silver strand
+    for (int g = 0; g < 3; g++) {
+        float th0 = g * 2.1f + 0.7f;
+        for (int i = 0; i < 190 && norns < MAX_ORN; i++) {
+            float u = i / 190.0f; float h = 0.03f + 0.88f * u;
+            float th = th0 - u * 2.6f * 2 * PI_F;
+            float sag = 0.018f * fabsf(sinf(u * 2.6f * 2 * PI_F * 2.0f));
+            Orn *o = &orns[norns++];
+            float r = tree_r(h) * 1.02f; o->x = r * cosf(th); o->z = r * sinf(th); o->y = tree_y(h) - sag;
+            o->th = th; o->h = h; o->r = 0.0065f;
+            if (g == 2) { o->cr = 0.8f; o->cg = 0.82f; o->cb = 0.9f; } else { o->cr = 0.95f; o->cg = 0.7f; o->cb = 0.25f; }
+            o->type = 2; o->seed = rng_f(&R); o->layer = 0;
+        }
+    }
+
+    // sprigs (foliage)
+    float *buf = malloc(sizeof(float) * 16 * MAX_SPRIGS);
+    nsprigs = 0;
+    while (nsprigs < MAX_SPRIGS) {
+        float h = rng_f(&R);
+        if (rng_f(&R) > tree_r(h) / tree_r(0.0f) * 1.05f + 0.06f) continue;
+        float th = rng_range(&R, 0, 2 * PI_F);
+        float q = rng_f(&R); float d = 1.0f - 0.45f * q * q;
+        float r = tree_r(h) * d;
+        float s = fractf(h * TIERS);
+        float x = r * cosf(th), z = r * sinf(th), y = tree_y(h) - 0.035f * d * (1 - s);
+        float *v = buf + nsprigs * 16;
+        float size = (0.022f + 0.02f * rng_f(&R)) * (1.0f - 0.45f * h);
+        v[0] = x; v[1] = y; v[2] = z; v[3] = size;
+        v[4] = rng_f(&R); v[5] = d; v[6] = rng_f(&R) * 0.8f + 0.2f * (1 - h); v[7] = 0;
+        // nearest three bulbs
+        int bi[3] = { 0, 0, 0 }; float bd[3] = { 1e9f, 1e9f, 1e9f };
+        for (int b = 0; b < nbulbs; b++) {
+            float dx = bulbs[b].x - x, dy = bulbs[b].y - y, dz = bulbs[b].z - z;
+            float dd = dx * dx + dy * dy + dz * dz;
+            if (dd < bd[2]) { if (dd < bd[1]) { bd[2] = bd[1]; bi[2] = bi[1]; if (dd < bd[0]) { bd[1] = bd[0]; bi[1] = bi[0]; bd[0] = dd; bi[0] = b; } else { bd[1] = dd; bi[1] = b; } } else { bd[2] = dd; bi[2] = b; } }
+        }
+        for (int k = 0; k < 3; k++) { v[8 + k] = (float)bi[k]; v[12 + k] = 0.42f / (1.0f + bd[k] / (0.04f * 0.04f)); }
+        v[11] = 0;
+        v[15] = rng_f(&R) < 0.22f ? rng_range(&R, 0.5f, 1.0f) : 0.0f;  // frosted tips
+        nsprigs++;
+    }
+    // draw back-to-front-ish is not needed (depth test), but sort by depth d so inner first
+    glGenVertexArrays(1, &sprig_vao); glGenBuffers(1, &sprig_vbo);
+    glBindVertexArray(sprig_vao); glBindBuffer(GL_ARRAY_BUFFER, sprig_vbo);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nsprigs * 64, buf, GL_STATIC_DRAW);
+    for (int i = 0; i < 4; i++) { glEnableVertexAttribArray(i); glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, 64, (void *)(intptr_t)(i * 16)); glVertexAttribDivisor(i, 1); }
+    glBindVertexArray(0); free(buf);
+
+    sprig_prog = gl_program(SPRIG_VS, SPRIG_FS, "sprig");
+    orn_prog = gl_program(ORN_VS, ORN_FS, "ornament");
+    bulb_prog = gl_program(BULB_VS, BULB_FS, "bulb");
+    star_prog = gl_program(STAR_VS, STAR_FS, "star");
+    gift_prog = gl_program(GIFT_VS, GIFT_FS, "gift");
+    ground_prog = gl_program(GIFT_VS, GROUND_FS, "ground");
+    batch_init(&orn_batch, MAX_ORN + 8); batch_init(&bulb_batch, MAX_BULBS + 8);
+    glGenTextures(1, &bulb_tex); glBindTexture(GL_TEXTURE_2D, bulb_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 512, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+
+void tree_enter(void) { swirl_next = 0; }
+
+// ---------------- light shows ----------------
+static const char *PATTERNS[] = { "warm", "multi", "rainbow", "chase", "candy", "sparkle", "wipe", "burst", "breathe" };
+#define NPAT 9
+static const float C9[6][3] = { {1,0.1f,0.06f}, {0.1f,1,0.2f}, {0.15f,0.3f,1}, {1,0.5f,0.05f}, {1,0.2f,0.75f}, {1,0.82f,0.25f} };
+static const float WARM[3] = { 1.0f, 0.72f, 0.36f };
+static float burst_x[3], burst_y[3], burst_z[3], burst_t[3]; static int burst_c[3];
+
+void hsv2rgb(float h, float s, float v, float *r, float *g, float *b) {
+    h = fractf(h) * 6; int i = (int)h; float f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    switch (i) { case 0: *r = v; *g = t; *b = p; break; case 1: *r = q; *g = v; *b = p; break; case 2: *r = p; *g = v; *b = t; break;
+                 case 3: *r = p; *g = q; *b = v; break; case 4: *r = t; *g = p; *b = v; break; default: *r = v; *g = p; *b = q; }
+}
+
+static void pattern_color(int pat, const Bulb *b, int i, float t, float out[3]) {
+    float r = 0, g = 0, bl = 0, k = 1;
+    switch (pat) {
+    case 0: r = WARM[0]; g = WARM[1]; bl = WARM[2]; k = 0.72f + 0.28f * sinf(t * (1.5f + b->seed * 2) + b->seed * 40); if (hash11(floorf(t * 3) + i) > 0.985f) k = 0.25f; break;
+    case 1: { int c = i % 6; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2]; k = 0.75f + 0.25f * sinf(t * (1.0f + b->seed) + b->seed * 30); } break;
+    case 2: hsv2rgb(b->h * 1.4f - t * 0.22f + b->strand * 0.07f, 0.95f, 1, &r, &g, &bl); break;
+    case 3: { int c = (b->strand + (int)(t / 6)) % 6; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2];
+              float w = 0.5f + 0.5f * sinf(b->u * 48 - t * 7); k = 0.12f + 0.88f * w * w * w * w; } break;
+    case 4: { int on = ((int)floorf(b->u * 58 + t * 2.5f) + b->strand) & 1; if (on) { r = 1; g = 0.08f; bl = 0.08f; } else { r = 1; g = 0.95f; bl = 0.92f; } } break;
+    case 5: { r = 0.7f; g = 0.82f; bl = 1.0f; k = 0.35f; float hsh = hash11(floorf(t * 9) * 1.37f + i * 7.13f); if (hsh > 0.92f) k = 1.6f; else if (hsh > 0.86f) k = 0.9f; } break;
+    case 6: { int c0 = (int)(t / 3.0f) % 6, c1 = (c0 + 5) % 6; float line = 1.0f - fractf(t / 3.0f) * 1.15f;
+              int c = b->h > line ? c0 : c1; r = C9[c][0]; g = C9[c][1]; bl = C9[c][2]; float e = fabsf(b->h - line); if (e < 0.04f) k = 1.7f; } break;
+    case 7: { r = WARM[0] * 0.35f; g = WARM[1] * 0.35f; bl = WARM[2] * 0.35f;
+              for (int s = 0; s < 3; s++) { float age = t - burst_t[s]; if (age < 0 || age > 1.6f) continue;
+                  float dx = b->x - burst_x[s], dy = b->y - burst_y[s], dz = b->z - burst_z[s]; float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                  float shell = expf(-powf((d - age * 0.45f) * 18.0f, 2)) * (1.0f - age / 1.6f) * 1.8f;
+                  const float *cc = C9[burst_c[s]]; r += cc[0] * shell; g += cc[1] * shell; bl += cc[2] * shell; } } break;
+    case 8: { float w = 0.5f + 0.5f * sinf(t * 1.3f - b->h * 4.0f); r = 1.0f; g = 0.78f; bl = 0.32f; k = 0.25f + 0.85f * w; } break;
+    }
+    out[0] = r * k; out[1] = g * k; out[2] = bl * k;
+}
+
+static int pattern_from_name(const char *n) { for (int i = 0; i < NPAT; i++) if (!strcmp(n, PATTERNS[i])) return i; return -1; }
+
+// ---------------- draw ----------------
+void tree_draw(const Frame *f) {
+    const Config *cfg = f->cfg;
+    float t = f->t;
+    spin_angle += cfg->spin * f->dt;
+    if (star_boost > 0) star_boost = fmaxf(0, star_boost - f->dt * 0.8f);
+
+    // light pattern
+    int fixed = pattern_from_name(cfg->lights);
+    float cyc = 28.0f; int pat, pat2 = -1; float blend = 0;
+    if (fixed >= 0) pat = fixed;
+    else { int k = (int)(t / cyc); pat = k % NPAT; float ph = t - k * cyc; if (ph < 2.5f) { pat2 = (k + NPAT - 1) % NPAT; blend = 1 - ph / 2.5f; } }
+    if (pat == 7 || pat2 == 7) for (int s = 0; s < 3; s++) if (t - burst_t[s] > 1.6f && frand() < 0.03f) {
+        int bi = (int)(frand() * nbulbs) % nbulbs; burst_x[s] = bulbs[bi].x; burst_y[s] = bulbs[bi].y; burst_z[s] = bulbs[bi].z; burst_t[s] = t; burst_c[s] = (int)(frand() * 6) % 6; }
+    float amb[3] = { 0, 0, 0 };
+    uint8_t texdata[512 * 4]; memset(texdata, 0, sizeof texdata);
+    for (int i = 0; i < nbulbs; i++) {
+        float c[3]; pattern_color(pat, &bulbs[i], i, t, c);
+        if (pat2 >= 0) { float c2[3]; pattern_color(pat2, &bulbs[i], i, t, c2); for (int k = 0; k < 3; k++) c[k] = mixf(c[k], c2[k], blend); }
+        for (int k = 0; k < 3; k++) { bulb_rgb[i][k] = mixf(prev_rgb[i][k], c[k], 0.6f); prev_rgb[i][k] = bulb_rgb[i][k]; amb[k] += bulb_rgb[i][k]; }
+        for (int k = 0; k < 3; k++) texdata[i * 4 + k] = (uint8_t)(clampf(bulb_rgb[i][k] * 0.8f, 0, 1) * 255);
+    }
+    for (int k = 0; k < 3; k++) amb[k] /= (float)(nbulbs ? nbulbs : 1);
+    glBindTexture(GL_TEXTURE_2D, bulb_tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 1, GL_RGBA, GL_UNSIGNED_BYTE, texdata);
+
+    float fovy = 2.0f * atanf(1.02f / CAM_D);
+    mat4 proj = mat4_perspective(fovy, f->aspect, 0.5f, 10.0f);
+    mat4 view = mat4_mul(mat4_rot_x(CAM_TILT), mat4_mul(mat4_translate(0, -CAM_Y, -CAM_D), mat4_rot_y(spin_angle)));
+    mat4 vp = mat4_mul(proj, view);
+
+    // ground glow
+    glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+    glUseProgram(ground_prog); fx_set_ortho(ground_prog, f->aspect);
+    glUniform4f(gl_u(ground_prog, "uRect"), 0, BASE_Y - 0.13f, 1.5f, 0.22f);
+    glUniform3f(gl_u(ground_prog, "uLight"), amb[0], amb[1], amb[2]);
+    glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    // foliage
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE); glDisable(GL_BLEND);
+    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    glUseProgram(sprig_prog);
+    glUniformMatrix4fv(gl_u(sprig_prog, "uProj"), 1, GL_FALSE, proj.m);
+    glUniformMatrix4fv(gl_u(sprig_prog, "uView"), 1, GL_FALSE, view.m);
+    glUniform1f(gl_u(sprig_prog, "uSpin"), spin_angle);
+    glUniform3f(gl_u(sprig_prog, "uAmb"), amb[0], amb[1], amb[2]);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bulb_tex); glUniform1i(gl_u(sprig_prog, "uBulbs"), 0);
+    glBindVertexArray(sprig_vao);
+    int ns = (int)(nsprigs * clampf(cfg->foliage, 0, 1));
+    if (ns > 0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ns);
+    glBindVertexArray(0);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+
+    // ornaments, garland, photo balls (view space on CPU)
+    float cs = cosf(spin_angle), sn = sinf(spin_angle);
+    // photo spotlight scheduling
+    int nphoto = f->photo_count < MAX_PHOTOS ? f->photo_count : MAX_PHOTOS;
+    if (cfg->spotlight && nphoto > 0) {
+        if (spot_t < 0 && t > spot_next) { spot_idx = (spot_idx + 1) % nphoto; spot_t = t; }
+        if (spot_t >= 0 && t - spot_t > 9.0f) { spot_t = -1; spot_next = t + 16.0f; }
+    } else spot_t = -1;
+    glUseProgram(orn_prog);
+    glUniformMatrix4fv(gl_u(orn_prog, "uProj"), 1, GL_FALSE, proj.m);
+    glUniform3f(gl_u(orn_prog, "uAmb"), amb[0], amb[1], amb[2]);
+    glUniform1f(gl_u(orn_prog, "uTime"), t);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, f->photo_array); glUniform1i(gl_u(orn_prog, "uPhotos"), 1);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    float spot_pos[3] = { 0 }, spot_r = 0, spot_dir[3] = { 0, 0, 1 }; bool spot_draw = false;
+    for (int i = 0; i < norns; i++) {
+        Orn *o = &orns[i];
+        if (o->type == 1 && o->layer >= nphoto) continue;
+        float x = o->x * cs + o->z * sn, z = -o->x * sn + o->z * cs;   // rotate about Y (matches mat4_rot_y)
+        float vy = o->y - CAM_Y, vz = z - CAM_D;
+        float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
+        float py = vy * ct - vz * st, pz = vy * st + vz * ct;
+        float ox = cosf(o->th) * cs + sinf(o->th) * sn, oz = -cosf(o->th) * sn + sinf(o->th) * cs;  // outward dir
+        float r = o->r; float alpha = 1;
+        if (o->type == 1 && spot_t >= 0 && o->layer == spot_idx) {
+            float k = (t - spot_t); float e = k < 2 ? smooth01(k / 2) : (k > 7 ? smooth01((9 - k) / 2) : 1);
+            float tx = 0, ty = 0.02f, tz = -CAM_D + 1.55f;
+            spot_pos[0] = mixf(x, tx, e); spot_pos[1] = mixf(py, ty, e); spot_pos[2] = mixf(pz, tz, e);
+            spot_r = mixf(r, 0.17f, e);
+            float sw = 0.25f * sinf(t * 0.8f);
+            spot_dir[0] = mixf(ox, sinf(sw), e); spot_dir[1] = 0; spot_dir[2] = mixf(oz, cosf(sw), e);
+            spot_draw = true; continue;
+        }
+        float *d = batch_push(&orn_batch); if (!d) break;
+        d[0] = x; d[1] = py; d[2] = pz; d[3] = r;
+        d[4] = o->cr; d[5] = o->cg; d[6] = o->cb; d[7] = (float)o->type;
+        d[8] = ox; d[9] = 0; d[10] = oz; d[11] = (float)o->layer;
+        d[12] = 1.0f; d[13] = o->seed; d[14] = alpha; d[15] = 0;
+    }
+    glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE);
+    batch_draw(&orn_batch);
+
+    // bulbs: glowing, depth tested against foliage, additive
+    glUseProgram(bulb_prog);
+    glUniformMatrix4fv(gl_u(bulb_prog, "uProj"), 1, GL_FALSE, proj.m);
+    glDepthMask(GL_FALSE); glBlendFunc(GL_ONE, GL_ONE);
+    for (int i = 0; i < nbulbs; i++) {
+        Bulb *b = &bulbs[i];
+        float x = b->x * cs + b->z * sn, z = -b->x * sn + b->z * cs;
+        float vy = b->y - CAM_Y, vz = z - CAM_D; float ct = cosf(CAM_TILT), st = sinf(CAM_TILT);
+        float *d = batch_push(&bulb_batch); if (!d) break;
+        d[0] = x; d[1] = vy * ct - vz * st; d[2] = vy * st + vz * ct; d[3] = 0.034f;
+        d[4] = bulb_rgb[i][0]; d[5] = bulb_rgb[i][1]; d[6] = bulb_rgb[i][2]; d[7] = 1.0f;
+        for (int k = 8; k < 16; k++) d[k] = 0;
+    }
+    batch_draw(&bulb_batch);
+    glDepthMask(GL_TRUE); glDisable(GL_DEPTH_TEST);
+
+    // top of tree in 2D for the star
+    vec3 top = mat4_project(vp, (vec3){ 0, TOP_Y + 0.045f, 0 }, NULL);
+    float sx = top.x * f->aspect, sy = top.y;
+
+    // presents
+    if (cfg->presents) {
+        glUseProgram(gift_prog); fx_set_ortho(gift_prog, f->aspect); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUniform1f(gl_u(gift_prog, "uTime"), t);
+        float lum = (amb[0] + amb[1] + amb[2]) / 3.0f;
+        glUniform3f(gl_u(gift_prog, "uLight"), lum, lum, lum);
+        struct { float x, y, w, h, b[3], r[3]; } gifts[] = {
+            { -0.30f, -0.75f, 0.20f, 0.16f, {0.7f,0.05f,0.08f}, {0.95f,0.8f,0.35f} },
+            {  0.27f, -0.74f, 0.17f, 0.19f, {0.08f,0.3f,0.65f}, {0.9f,0.9f,0.95f} },
+            { -0.04f, -0.78f, 0.15f, 0.11f, {0.05f,0.42f,0.22f}, {0.95f,0.15f,0.15f} },
+        };
+        for (int i = 0; i < 3; i++) {
+            glUniform4f(gl_u(gift_prog, "uRect"), gifts[i].x, gifts[i].y, gifts[i].w, gifts[i].h);
+            glUniform3fv(gl_u(gift_prog, "uBox"), 1, gifts[i].b);
+            glUniform3fv(gl_u(gift_prog, "uRib"), 1, gifts[i].r);
+            glUniform1f(gl_u(gift_prog, "uSeed"), i * 0.37f);
+            glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    // magic swirl: a comet of sparkles spiraling up to the star
+    if (cfg->magic_swirl) {
+        if (swirl_t < 0 && t > swirl_next) swirl_t = t;
+        if (swirl_t >= 0) {
+            float k = (t - swirl_t) / 4.5f;
+            if (k >= 1) { swirl_t = -1; swirl_next = t + frange(40, 70); star_boost = 1.2f;
+                for (int i = 0; i < 160; i++) { float a = frange(0, 2 * PI_F), sp = frange(0.1f, 0.7f); float hue = frand();
+                    float r, g, b; hsv2rgb(hue < 0.6f ? 0.12f : hue, hue < 0.6f ? 0.5f : 0.6f, 1, &r, &g, &b);
+                    sparks_emit(sx, sy, cosf(a) * sp, sinf(a) * sp, frange(0.8f, 2.2f), frange(0.006f, 0.014f), r, g, b, 1.6f, 0.15f, i % 3 ? 0 : 2); } }
+            else {
+                float h = k * 0.98f; float th = h * 4.5f * 2 * PI_F; float r = tree_r(h) * 1.25f + 0.03f;
+                vec3 w = { r * cosf(th), tree_y(h), r * sinf(th) };
+                vec3 m = mat4_project(vp, w, NULL);
+                for (int i = 0; i < 8; i++) sparks_emit(m.x * f->aspect + frange(-0.01f, 0.01f), m.y + frange(-0.01f, 0.01f), frange(-0.05f, 0.05f), frange(-0.08f, 0.02f),
+                                                        frange(0.5f, 1.4f), frange(0.005f, 0.012f), 1.0f, frange(0.8f, 1.0f), frange(0.5f, 0.9f), 1.2f, 0.05f, i & 1 ? 0 : 2);
+            }
+        }
+    }
+
+    // star
+    if (cfg->star) {
+        glUseProgram(star_prog); fx_set_ortho(star_prog, f->aspect);
+        glUniform3f(gl_u(star_prog, "uPos"), sx, sy, 0.062f * (1.0f + 0.15f * star_boost));
+        glUniform1f(gl_u(star_prog, "uTime"), t);
+        glUniform1f(gl_u(star_prog, "uBoost"), star_boost);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(g_empty_vao); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    // spotlight photo ornament on top of everything
+    if (spot_draw) {
+        glUseProgram(orn_prog);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        float *d = batch_push(&orn_batch);
+        d[0] = spot_pos[0]; d[1] = spot_pos[1]; d[2] = spot_pos[2]; d[3] = spot_r;
+        d[4] = 0.75f; d[5] = 0.08f; d[6] = 0.1f; d[7] = 1;
+        d[8] = spot_dir[0]; d[9] = spot_dir[1]; d[10] = spot_dir[2]; d[11] = (float)spot_idx;
+        d[12] = 1; d[13] = 0; d[14] = 1; d[15] = 0;
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        batch_draw(&orn_batch);
+        glDisable(GL_DEPTH_TEST);
+        if (frand() < 0.5f) { float a = frange(0, 2 * PI_F); float pr = spot_r * 1.3f;
+            vec3 c = mat4_project(proj, (vec3){ spot_pos[0] + cosf(a) * pr, spot_pos[1] + sinf(a) * pr, spot_pos[2] }, NULL);
+            sparks_emit(c.x * f->aspect, c.y, 0, 0.02f, frange(0.5f, 1.2f), 0.012f, 1, 0.9f, 0.6f, 1, 0, 2); }
+    }
+}

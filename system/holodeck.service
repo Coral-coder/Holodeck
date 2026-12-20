@@ -1,0 +1,19 @@
+[Unit]
+Description=Holodeck holiday projection
+After=systemd-user-sessions.service systemd-tmpfiles-setup.service
+Conflicts=getty@tty1.service
+
+[Service]
+User=holodeck
+Group=holodeck
+SupplementaryGroups=video render input audio
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=HOLODECK_DATA=/var/lib/holodeck
+Environment=HOLODECK_RUN=/run/holodeck
+ExecStart=/usr/bin/holodeck
+Restart=always
+RestartSec=3
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

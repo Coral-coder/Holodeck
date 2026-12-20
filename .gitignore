@@ -1,0 +1,6 @@
+renderer/holodeck
+work/
+out/
+*.img
+*.img.xz
+__pycache__/
